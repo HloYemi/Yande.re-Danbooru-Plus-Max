@@ -1,5 +1,5 @@
 # Yande.re&Danbooru 增强
-(仍在开发中，由GPT倾力制作。)
+
 
 面向 Yande.re、Konachan、Danbooru 的浏览增强脚本。
 
@@ -24,4 +24,8 @@ Yande.re瀑布流模式：
 Danbooru瀑布流模式：
 <img width="1767" height="824" alt="屏幕截图(591)" src="https://github.com/user-attachments/assets/792ffb27-c537-4e3a-8d43-2bcc50b989ab" />
 
+### 参考与鸣谢
+- [@zhzwz](https://github.com/zhzwz/yande-re-chinese-patch)
+- [@Reginae Singtiu](https://sleazyfork.org/zh-CN/scripts/584749-yande%E7%80%91%E5%B8%83%E6%B5%81%E5%A2%9E%E5%BC%BA%E8%84%9A%E6%9C%AC)
 
+(仍在开发中，由GPT倾力制作。:] )
