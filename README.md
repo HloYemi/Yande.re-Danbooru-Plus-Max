@@ -3,6 +3,9 @@
 
 面向 Yande.re、Konachan、Danbooru 的浏览增强脚本。
 
+### 安装
+[![Install](https://img.shields.io/badge/Install-Userscript-blue?style=for-the-badge&logo=tampermonkey)](https://github.com/HloYemi/Yandre-DanBooru-/raw/refs/heads/main/Yandre%26DanBooru%20%E5%A2%9E%E5%BC%BA-3.1.0.user.js)
+
 ### 功能特性
 - **瀑布流浏览**：多列布局、懒加载、独立浏览窗口。
 - **高清预览**：低清预览渐进替换高清图，支持轻度模糊控制。
