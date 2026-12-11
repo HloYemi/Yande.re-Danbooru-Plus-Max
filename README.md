@@ -1,4 +1,5 @@
-# Booru 中文增强·高性能瀑布流
+# Yande.re&Danbooru 增强
+(仍在开发中，由GPT倾力制作。)
 
 面向 Yande.re、Konachan、Danbooru 的浏览增强脚本。
 
@@ -15,4 +16,12 @@
 - Yande.re
 - Konachan
 - Danbooru
+
+### 画廊
+Yande.re瀑布流模式：
+<img width="1856" height="902" alt="屏幕截图(589)" src="https://github.com/user-attachments/assets/18370f46-7571-4ed4-9295-0b2a04afdeba" />
+
+Danbooru瀑布流模式：
+<img width="1767" height="824" alt="屏幕截图(591)" src="https://github.com/user-attachments/assets/792ffb27-c537-4e3a-8d43-2bcc50b989ab" />
+
 
