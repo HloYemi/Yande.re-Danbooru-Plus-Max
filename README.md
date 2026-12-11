@@ -16,6 +16,3 @@
 - Konachan
 - Danbooru
 
-### 版本
-当前版本：`v3.3.0`
-
