@@ -2,9 +2,9 @@
 // @name         Yande.re & Danbooru Plus Max
 // @namespace    com.coderzhaoziwei.yandere
 // @version      2026.12.12
-// @author       Coder Zhao coderzhaoziwei@outlook.com
+// @author       HloYemi
 // @description  Yande.re & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
-// @homepage     https://greasyfork.org/scripts/421970
+// @homepage     ~
 // @license      MIT
 // @match        https://yande.re/*
 // @match        https://danbooru.donmai.us/*
@@ -13,10 +13,7 @@
 // @exclude      https://konachan.com/forum/*
 // @match        https://konachan.net/*
 // @exclude      https://konachan.net/forum/*
-// @supportURL   https://github.com/coderzhaoziwei/yande-re-chinese-patch/issues
 // @grant        GM_download
-// @downloadURL https://update.greasyfork.org/scripts/421970/Yandere%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87.user.js
-// @updateURL https://update.greasyfork.org/scripts/421970/Yandere%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87.meta.js
 // ==/UserScript==
 
 (function () {
