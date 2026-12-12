@@ -1,6 +1,5 @@
 // ==UserScript==
 // @name         Yande.re & Danbooru Plus Max
-// @namespace    com.coderzhaoziwei.yandere
 // @version      2026.12.12
 // @author       HloYemi
 // @description  Yande.re & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
