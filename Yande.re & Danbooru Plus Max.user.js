@@ -1,0 +1,2879 @@
+// ==UserScript==
+// @name         Yande.re & Danbooru Plus Max
+// @namespace    com.coderzhaoziwei.yandere
+// @version      3.4.9
+// @author       Coder Zhao coderzhaoziwei@outlook.com
+// @description  Yande.re & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
+// @homepage     https://greasyfork.org/scripts/421970
+// @license      MIT
+// @match        https://yande.re/*
+// @match        https://danbooru.donmai.us/*
+// @exclude      https://yande.re/forum/*
+// @match        https://konachan.com/*
+// @exclude      https://konachan.com/forum/*
+// @match        https://konachan.net/*
+// @exclude      https://konachan.net/forum/*
+// @supportURL   https://github.com/coderzhaoziwei/yande-re-chinese-patch/issues
+// @grant        GM_download
+// @downloadURL https://update.greasyfork.org/scripts/421970/Yandere%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87.user.js
+// @updateURL https://update.greasyfork.org/scripts/421970/Yandere%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87.meta.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  if (
+    document.title.includes('Just a moment') ||
+    document.title.includes('请稍候') ||
+    document.getElementById('cf-wrapper') ||
+    document.getElementById('challenge-running')
+  ) {
+    return;
+  }
+
+  const STORAGE_KEYS = {
+    leftBar: 'yd_show_left_bar',
+    ratingE: 'yd_show_rating_e',
+    ratingQ: 'yd_show_rating_q',
+    ratingMode: 'yd_rating_mode',
+    ratingAgeState: 'yd_rating_age_state',
+    ratingNativeState: 'yd_rating_native_state',
+    imageHD: 'yd_show_image_hd',
+    lightBlur: 'yd_light_blur',
+    cols: 'yd_masonry_cols',
+    previewZoom: 'yd_hover_preview_zoom',
+  };
+
+  const readJson = (key, fallback) => {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  };
+
+  const writeJson = (key, value) => {
+    localStorage.setItem(key, JSON.stringify(value));
+  };
+
+  const getCsrfToken = () =>
+    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+  const formatBytes = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)}MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(2)}KB`;
+    return `${n}B`;
+  };
+
+  const formatVariantBytes = (value) => {
+    const bytes = Number(value);
+    if (!Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${Math.round(bytes)} B`;
+  };
+
+  const formatSizeSpec = (label, w, h, size) => {
+    const dims = Number(w) > 0 && Number(h) > 0 ? `${Number(w)} × ${Number(h)}` : '尺寸未知';
+    const sz = formatVariantBytes(size);
+    return `${label}：${dims}${sz ? ` · ${sz}` : ''}`;
+  };
+
+  const cleanFilenamePart = (value) => String(value || '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/[\s\u3000]+/g, ' ')
+    .trim();
+
+  const splitPostTags = (post, artistOverride = null) => {
+    const rawTags = Array.isArray(post?.tags)
+      ? post.tags
+      : String(post?.tags || '').split(/\s+/);
+    const allTags = [...new Set(rawTags.map((tag) => cleanFilenamePart(tag)).filter(Boolean))];
+
+    const artistSource = artistOverride ?? post?.tag_string_artist ?? post?.tagStringArtist ?? post?.artist_tags ?? post?.artists ?? '';
+    const artistTags = (Array.isArray(artistSource) ? artistSource : String(artistSource).split(/\s+/))
+      .map((tag) => cleanFilenamePart(tag))
+      .filter(Boolean);
+    const artistSet = new Set(artistTags);
+    const artists = artistTags;
+    const tags = allTags.filter((tag) => !artistSet.has(tag));
+    return { artists, tags };
+  };
+
+  const artistTagCache = new Map();
+  const getDomArtistTags = () => {
+    const items = [...document.querySelectorAll('li.tag-type-artist')];
+    const names = [];
+    for (const item of items) {
+      const postTagLink = item.querySelector('a[href*="/post?tags="]');
+      const artistLink = item.querySelector('a[href*="/artist/show?name="]');
+      let name = '';
+      if (postTagLink) {
+        try {
+          name = new URL(postTagLink.href, location.origin).searchParams.get('tags') || '';
+        } catch {}
+      }
+      if (!name && artistLink) {
+        try {
+          name = new URL(artistLink.href, location.origin).searchParams.get('name') || '';
+        } catch {}
+      }
+      name = name.trim();
+      if (name) names.push(name);
+    }
+    return [...new Set(names)];
+  };
+
+  const getPostArtistTags = async (post) => {
+    const id = Number(post?.id);
+    const domArtists = getDomArtistTags();
+    if (domArtists.length && (!id || !/yande\.re$/i.test(location.hostname) || Number(location.pathname.match(/\/post\/show\/(\d+)/)?.[1]) === id)) {
+      return domArtists;
+    }
+    const direct = post?.tag_string_artist ?? post?.tagStringArtist ?? post?.artist_tags ?? post?.artists;
+    if (direct && (Array.isArray(direct) ? direct.length : String(direct).trim())) {
+      return (Array.isArray(direct) ? direct : String(direct).split(/\s+/)).filter(Boolean);
+    }
+    if (!id || !/yande\.re$/i.test(location.hostname)) return [];
+    if (artistTagCache.has(id)) return artistTagCache.get(id);
+
+    const request = (async () => {
+      try {
+        const response = await fetch(`/post.json?api_version=2&tags=id:${id}&include_tags=1`, { credentials: 'same-origin' });
+        if (!response.ok) return [];
+        const data = await response.json();
+        const typedTags = data?.tags;
+        if (!typedTags || typeof typedTags !== 'object' || Array.isArray(typedTags)) return [];
+        return Object.entries(typedTags)
+          .filter(([, type]) => String(type).toLowerCase() === 'artist')
+          .map(([tag]) => tag);
+      } catch (error) {
+        console.warn('[Yande.re 中文增强] 获取画师分类失败：', error);
+        return [];
+      }
+    })();
+    artistTagCache.set(id, request);
+    return request;
+  };
+
+  const buildDownloadName = (post, artistTags = null) => {
+    const { artists, tags } = splitPostTags(post, artistTags);
+    const artistPart = artists.length ? `@${artists.join('_')}` : '';
+    const tagPart = tags.map((tag) => `#${tag}`).join(' ');
+    return cleanFilenamePart(`yande.re ${post?.id || 'unknown'}${artistPart}${tagPart ? ` ${tagPart}` : ''}`);
+  };
+
+  const triggerDownload = (url, baseName) => new Promise((resolve, reject) => {
+    if (!url) return reject(new Error('下载地址不存在'));
+    const extMatch = url.match(/\.(png|jpe?g|webp|gif)(?:[?#].*)?$/i);
+    const filename = extMatch ? `${baseName}.${extMatch[1].toLowerCase()}` : baseName;
+    if (typeof GM_download === 'function') {
+      try {
+        GM_download({
+          url,
+          name: filename,
+          saveAs: false,
+          timeout: 0,
+          onload: () => resolve({ completed: true, filename }),
+          onerror: (error) => reject(error instanceof Error ? error : new Error('下载失败')),
+          ontimeout: () => reject(new Error('下载超时')),
+        });
+      } catch (error) {
+        reject(error);
+      }
+      return;
+    }
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+      resolve({ completed: false, filename });
+    } catch (error) {
+      reject(error);
+    }
+  });
+
+  const triggerPostDownload = async (url, post) => {
+    if (!url) throw new Error('下载地址不存在');
+    const artists = await getPostArtistTags(post);
+    return triggerDownload(url, buildDownloadName(post, artists));
+  };
+
+  const runDownloadButton = async (button, url, post) => {
+    if (!button || button.disabled || button.dataset.ydDownloading === '1') return;
+    button.dataset.ydDownloading = '1';
+    const originalHTML = button.dataset.originalHTML || button.innerHTML;
+    button.dataset.originalHTML = originalHTML;
+    button.disabled = true;
+    button.classList.add('yd-download-busy');
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = '准备下载…';
+    try {
+      const result = await triggerPostDownload(url, post);
+      button.classList.remove('yd-download-busy');
+      button.classList.add('yd-download-done');
+      button.textContent = result?.completed ? '下载完成' : '已交给浏览器';
+      button.title = result?.filename || '';
+    } catch (error) {
+      console.warn('[Yande.re 中文增强] 下载失败：', error);
+      button.classList.remove('yd-download-busy');
+      button.classList.add('yd-download-error');
+      button.textContent = '下载失败，重试';
+    } finally {
+      button.removeAttribute('aria-busy');
+      window.setTimeout(() => {
+        button.disabled = false;
+        delete button.dataset.ydDownloading;
+        button.classList.remove('yd-download-done', 'yd-download-error', 'yd-download-busy');
+        button.innerHTML = originalHTML;
+      }, 1800);
+    }
+  };
+
+  const resolveSourceUrl = (source) => {
+    if (!source) return '';
+    const pxMatch = source.match(
+      /^https:\/\/i\.pximg\.net\/img-original\/img\/[\d/]{19}\/(\d+)_p\d+\.(jpg|png)$/i
+    );
+    return pxMatch ? `https://pixiv.net/artworks/${pxMatch[1]}` : source;
+  };
+
+  const injectBaseStyles = (masonryOnly = false) => {
+    if (document.getElementById('yd-cn-style')) return;
+    const style = document.createElement('style');
+    style.id = 'yd-cn-style';
+    style.textContent = `
+:root {
+  --yd-accent: #ee8888;
+  --yd-accent-hover: #d96b6b;
+  --yd-bg: #18181b;
+  --yd-surface: #222227;
+  --yd-surface-elev: #2a2a31;
+  --yd-border: rgba(238, 136, 136, 0.24);
+  --yd-text: #f3f4f6;
+  --yd-muted: #9ca3af;
+}
+
+body {
+  font-size: 12px;
+  padding: 0 0.5rem;
+}
+body::-webkit-scrollbar {
+  display: none;
+  width: 0 !important;
+}
+body.yd-browse-lock {
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* 原站布局精简 */
+div#header { margin: 0; }
+div#header > div#title {
+  display: flex;
+  justify-content: center;
+  margin: 0 !important;
+  height: fit-content;
+}
+div#header > div#title > h2#site-title {
+  display: flex !important;
+  flex-direction: column;
+}
+div#header > div#title > h2#site-title > span {
+  font-size: 12px;
+  font-weight: normal;
+  text-align: right;
+}
+div#header > div#main-menu {
+  padding: 0 !important;
+  margin: 0 !important;
+  display: flex !important;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 2rem;
+  height: 2rem;
+}
+div#header > div#main-menu > ul { margin: 0; }
+.status-notice { text-align: center; }
+
+li.tag-type-artist a[href^="/post"]:not(.no-browser-link)::before { content: "[画师]"; }
+li.tag-type-copyright a[href^="/post"]:not(.no-browser-link)::before { content: "[原作]"; }
+li.tag-type-character a[href^="/post"]:not(.no-browser-link)::before { content: "[角色]"; }
+li.tag-type-circle a[href^="/post"]:not(.no-browser-link)::before { content: "[公司]"; }
+
+#post-list { display: flex; flex-direction: row; }
+#post-list > .sidebar { width: auto; max-width: 200px; flex: 0 0 auto; }
+#post-list > .content { width: auto; flex: 1 1 auto; }
+#post-list > div.lsidebar,
+#content > div:nth-child(2) > div.sidebar { display: none; }
+
+ul#post-list-posts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  align-items: center;
+}
+ul#post-list-posts > li {
+  width: fit-content !important;
+  height: 100%;
+  margin: 0 !important;
+  border: none;
+}
+ul#post-list-posts > li > div.inner { width: auto !important; height: fit-content !important; }
+ul#post-list-posts > li > a.directlink {
+  font-size: 12px;
+  height: 12px;
+  line-height: 12px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #101010;
+}
+ul#post-list-posts > li > a.directlink > span.directlink-res { display: inline; }
+ul#post-list-posts > li > a.directlink > span.directlink-info { display: none; }
+ul#post-list-posts > li > div.inner > a.thumb { height: auto; }
+ul#post-list-posts > li > div.inner > a.thumb > img.preview { margin: 0 !important; border: none; }
+
+div#paginator { padding: 0; }
+div#paginator > div.pagination { line-height: 2rem; }
+#content div.footer { font-size: 14px; margin: 1rem; }
+
+.sidebar[data-yd-left="false"] { display: none !important; }
+#post-list-posts > li > .inner[data-yd-hd="1"] { zoom: 2; }
+#post-list-posts > li > .inner[data-yd-hd="2"] { zoom: 3; }
+#post-list-posts > li > .inner[data-yd-hd="3"] { zoom: 4; }
+
+/* 极简胶囊控件 */
+.yd-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  border-radius: 999px;
+  background: var(--yd-surface);
+  border: 1px solid var(--yd-border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  color: var(--yd-text);
+  user-select: none;
+}
+#yd-toolbar { margin: 10px auto; }
+.yd-toolbar-zoom { display:inline-flex; align-items:center; gap:7px; color:var(--yd-text); font-size:12px; white-space:nowrap; }
+.yd-toolbar-zoom input { width:92px; accent-color:var(--yd-accent); cursor:pointer; }
+.yd-toolbar-zoom output { min-width:34px; color:var(--yd-accent); font-variant-numeric:tabular-nums; }
+.yd-settings-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.14);
+  background: var(--yd-bg);
+  color: var(--yd-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.yd-settings-btn:hover { border-color: var(--yd-accent); color: var(--yd-accent); background: rgba(238,136,136,.07); }
+#yd-settings-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0,0,0,.58);
+  backdrop-filter: blur(3px);
+}
+#yd-settings-panel.is-open { display: flex; }
+.yd-settings-card {
+  width: min(360px, calc(100vw - 36px));
+  padding: 18px;
+  border: 1px solid var(--yd-border);
+  border-radius: 14px;
+  background: #222227;
+  color: var(--yd-text);
+  box-shadow: 0 18px 55px rgba(0,0,0,.55);
+}
+.yd-settings-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+.yd-settings-title { display:inline-flex; align-items:center; gap:8px; font-size:14px; font-weight:700; }
+.yd-settings-site-icon { width:20px; height:20px; display:inline-flex; align-items:center; justify-content:center; border-radius:6px; font-size:11px; font-weight:800; line-height:1; flex:0 0 auto; }
+.yd-settings-site-icon.yd-site-yande { color:#fff; background:#d85b91; }
+.yd-settings-site-icon.yd-site-danbooru { color:#fff; background:#3579c5; }
+.yd-settings-close { border:0; background:transparent; color:var(--yd-muted); font-size:20px; cursor:pointer; }
+.yd-settings-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:12px 0 8px; font-size:12px; }
+.yd-settings-value { color:var(--yd-accent); font-variant-numeric:tabular-nums; font-weight:700; }
+.yd-settings-range { width:100%; accent-color:var(--yd-accent); cursor:pointer; }
+.yd-settings-hint { margin-top:8px; color:var(--yd-muted); font-size:11px; line-height:1.6; }
+.yd-preview-demo-wrap { height:160px; margin:14px 0 4px; display:flex; align-items:center; justify-content:center; overflow:hidden; border:1px dashed var(--yd-border); border-radius:9px; background:#151519; }
+.yd-preview-demo { width:34px; height:25px; position:relative; flex:none; transform:scale(var(--yd-demo-scale,1)); transform-origin:center; padding:5px; border:1px solid var(--yd-border); border-radius:8px; background:#24242a; box-shadow:0 7px 20px rgba(0,0,0,.45); transition:transform .08s linear; }
+.yd-preview-demo img { display:block; width:100%; height:100%; object-fit:contain; border-radius:4px; background:#111; }
+.yd-preview-demo span { position:absolute; left:7px; bottom:7px; padding:2px 5px; border-radius:4px; background:rgba(0,0,0,.72); color:#fff; font-size:9px; }
+.yd-settings-footer { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.yd-settings-footer button { height:28px; padding:0 12px; border-radius:999px; cursor:pointer; font-size:12px; }
+.yd-settings-reset { border:1px solid rgba(255,255,255,.14); background:var(--yd-bg); color:var(--yd-text); }
+.yd-settings-done { border:0; background:var(--yd-accent); color:#18181b; font-weight:700; }
+.yd-grip {
+  color: var(--yd-muted);
+  font-size: 12px;
+  letter-spacing: 1px;
+  line-height: 1;
+}
+.yd-select {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--yd-bg);
+  color: var(--yd-text);
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+.yd-select:hover, .yd-select:focus { border-color: var(--yd-accent); }
+.yd-btn-accent {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--yd-accent);
+  color: #18181b;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.yd-btn-accent:hover {
+  background: var(--yd-accent-hover);
+  color: #fff;
+  transform: translateY(-1px);
+}
+.yd-btn-ghost {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--yd-surface-elev);
+  color: var(--yd-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.yd-btn-ghost:hover { border-color: var(--yd-accent); color: var(--yd-accent); }
+.yd-btn-ghost.is-active {
+  background: var(--yd-accent);
+  border-color: var(--yd-accent);
+  color: #18181b;
+  font-weight: 700;
+}
+.yd-blur-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--yd-text);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.yd-blur-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--yd-accent);
+  cursor: pointer;
+}
+
+/* 独立极简瀑布流层 */
+#yd-masonry-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: none;
+  flex-direction: column;
+  background: var(--yd-bg);
+  color: var(--yd-text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+#yd-masonry-overlay.is-open { display: flex; }
+#yd-masonry-overlay::-webkit-scrollbar,
+.yd-masonry-scroll::-webkit-scrollbar { display: none; width: 0 !important; }
+
+.yd-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(24, 24, 27, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(238, 136, 136, 0.16);
+}
+.yd-stat { font-size: 12px; font-weight: 600; color: var(--yd-text); margin-left: 4px; }
+.yd-spacer { flex: 1 1 auto; }
+.yd-ver { font-size: 12px; color: var(--yd-accent); }
+
+.yd-masonry-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 12px;
+}
+.yd-masonry-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+}
+.yd-masonry-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.yd-card {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--yd-surface);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  contain: layout paint style;
+  content-visibility: auto;
+  contain-intrinsic-size: 240px 320px;
+}
+.yd-card:hover { transform: translateY(-2px); border-color: rgba(238, 136, 136, 0.55); }
+.yd-card-box { position: relative; width: 100%; }
+.yd-card-box img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #222;
+  filter: blur(0);
+  transform: scale(1.03);
+  opacity: 0.9;
+  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
+}
+@keyframes yd-skeleton-pulse {
+  0%, 100% { background-color: #222; }
+  50% { background-color: #383838; }
+}
+.yd-card-box img.yd-img-loading {
+  animation: yd-skeleton-pulse 1.5s infinite ease-in-out;
+}
+#yd-masonry-overlay.yd-light-blur .yd-card-box img:not(.yd-img-sharp) {
+  filter: blur(3px);
+}
+.yd-card-box img.yd-img-sharp {
+  filter: blur(0);
+  transform: scale(1);
+  opacity: 1;
+}
+.yd-card-blocked {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--yd-accent);
+  background: rgba(238, 136, 136, 0.06);
+}
+
+.yd-load-footer {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0 28px;
+  color: var(--yd-accent);
+  font-size: 13px;
+}
+
+/* 图外操作栏灯箱 */
+.yd-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(4px);
+}
+.yd-lightbox.is-open { display: flex; }
+.yd-lightbox-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: min(1140px, 96vw);
+  max-height: 94vh;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--yd-surface);
+  border: 1px solid var(--yd-border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+.yd-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-height: 76vh;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #111114;
+  cursor: grab;
+  touch-action: none;
+}
+.yd-stage.is-dragging { cursor: grabbing; }
+.yd-stage img {
+  max-width: 100%;
+  max-height: 76vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.yd-dock {
+  width:100%; min-width:0; display:flex; flex-direction:row; flex-wrap:nowrap; align-items:center; justify-content:center; gap:7px;
+  padding:8px 10px; border-radius:8px; background:var(--yd-surface-elev); overflow-x:auto; scrollbar-width:thin;
+}
+.yd-dock-group { display:flex; flex:0 0 auto; flex-wrap:nowrap; align-items:center; justify-content:center; gap:6px; width:auto; }
+.yd-dock-section { display:flex; flex:0 0 auto; flex-direction:row; flex-wrap:nowrap; align-items:center; gap:7px; width:auto; min-height:46px; padding:6px 9px; border:1px solid var(--yd-border); border-radius:8px; background:rgba(0,0,0,.12); }
+.yd-dock-section-title { color:var(--yd-muted); font-size:10px; line-height:1; white-space:nowrap; }
+.yd-download-group { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; flex-wrap:nowrap; gap:0; overflow:hidden; border:1px solid var(--yd-border); border-radius:7px; }
+.yd-download-group button { height:32px; min-height:32px; padding:0 12px; border:0; border-right:1px solid var(--yd-border); border-radius:0; background:var(--yd-surface-elev); color:var(--yd-text); font-size:11px; white-space:nowrap; cursor:pointer; }
+.yd-download-group button:last-child { border-right:0; }
+.yd-download-group button:hover { background:rgba(238,136,136,.14); color:var(--yd-accent); }
+.yd-download-group button.yd-btn-accent { background:var(--yd-accent); color:#18181b; font-weight:700; }
+.yd-square-actions { display:flex; flex:0 0 auto; align-items:center; justify-content:center; gap:6px; }
+.yd-square-action { width:32px; height:32px; min-width:32px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--yd-border); border-radius:6px; background:var(--yd-surface-elev); color:var(--yd-text); font-size:16px; line-height:1; cursor:pointer; }
+.yd-square-action:hover,.yd-square-action.is-active { border-color:var(--yd-accent); color:var(--yd-accent); background:rgba(238,136,136,.12); }
+.yd-info-id { height:32px; min-height:32px; box-sizing:border-box; display:inline-flex; align-items:center; padding:0 11px; border:1px solid var(--yd-border); border-radius:6px; font-size:11px; }
+.yd-info-size { height:32px; min-height:32px; box-sizing:border-box; display:inline-flex; flex-direction:row; align-items:center; justify-content:center; gap:5px; padding:0 10px; border:1px solid var(--yd-border); border-radius:6px; font-size:11px; white-space:nowrap; }
+.yd-info-size-value { font-variant-numeric:tabular-nums; font-weight:700; }
+
+/* 年龄分级长条：无多余分隔线，通过不同强度的主题色区分按钮 */
+.yd-filter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 2px;
+  border: 1px solid var(--yd-border);
+  border-radius: 999px;
+  background: var(--yd-surface);
+  overflow: hidden;
+}
+.yd-filter-mode {
+  height: 27px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px 0 0 999px;
+  background: var(--yd-accent);
+  color: #18181b;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.yd-filter-items {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+}
+.yd-filter-item {
+  height: 27px;
+  min-width: 44px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.yd-filter-item:last-child { border-radius: 0 999px 999px 0; }
+.yd-filter-item[data-tone="1"] {
+  background: color-mix(in srgb, var(--yd-accent) 14%, var(--yd-surface-elev));
+  color: var(--yd-muted);
+}
+.yd-filter-item[data-tone="2"] {
+  background: color-mix(in srgb, var(--yd-accent) 24%, var(--yd-surface-elev));
+  color: var(--yd-muted);
+}
+.yd-filter-item[data-tone="3"] {
+  background: color-mix(in srgb, var(--yd-accent) 34%, var(--yd-surface-elev));
+  color: var(--yd-muted);
+}
+.yd-filter-item[data-tone="4"] {
+  background: color-mix(in srgb, var(--yd-accent) 44%, var(--yd-surface-elev));
+  color: var(--yd-muted);
+}
+.yd-filter-item[data-tone="1"].is-active {
+  background: color-mix(in srgb, var(--yd-accent) 38%, #18181b);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yd-accent) 70%, transparent);
+}
+.yd-filter-item[data-tone="2"].is-active {
+  background: color-mix(in srgb, var(--yd-accent) 56%, #18181b);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yd-accent) 82%, transparent);
+}
+.yd-filter-item[data-tone="3"].is-active {
+  background: color-mix(in srgb, var(--yd-accent) 74%, #18181b);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yd-accent) 92%, transparent);
+}
+.yd-filter-item[data-tone="4"].is-active {
+  background: var(--yd-accent);
+  color: #18181b;
+  font-weight: 700;
+}
+
+.yd-rating-badge { height:32px; box-sizing:border-box; display:inline-flex; align-items:center; padding:3px 9px; border:1px solid currentColor; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; }
+.yd-rating-safe { color:#58b889; background:rgba(88,184,137,.10); }
+.yd-rating-mid { color:#e0ad58; background:rgba(224,173,88,.10); }
+.yd-rating-adult { color:#e07878; background:rgba(224,120,120,.10); }
+
+/* 悬停预览：基准外框 380x460 乘以设定倍数，加载大图时窗口外框尺寸恒定 */
+#yd-hover-preview {
+  --yd-box-scale: 1;
+  position: fixed;
+  z-index: 2147483100;
+  display: none;
+  flex-direction: column;
+  pointer-events: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(20, 20, 24, 0.96);
+  border: 1px solid var(--yd-border);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+  width: min(calc(380px * var(--yd-box-scale)), calc(100vw - 24px));
+  height: min(calc(460px * var(--yd-box-scale)), calc(100vh - 24px));
+  box-sizing: border-box;
+  overflow: hidden;
+}
+#yd-hover-preview.is-visible { display: flex; }
+.yd-hover-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #111114;
+}
+#yd-hover-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.yd-hover-tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 0 2px;
+}
+.yd-hover-tools button {
+  min-width: 28px;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid rgba(255,255,255,.13);
+  border-radius: 6px;
+  background: rgba(255,255,255,.07);
+  color: #f4f4f5;
+  font: 12px system-ui, sans-serif;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.yd-hover-tools button:hover {
+  background: rgba(238,136,136,.18);
+  border-color: var(--yd-accent);
+  color: var(--yd-accent);
+}
+.yd-hover-zoom-label {
+  min-width: 42px;
+  color: var(--yd-text);
+  font: 11px system-ui, sans-serif;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#yd-hover-preview.yd-site-danbooru { --yd-accent:#5799dc; --yd-border:rgba(87,153,220,.34); }
+#yd-hover-preview.yd-site-yande { --yd-accent:#ee8888; --yd-border:rgba(238,136,136,.28); }
+#yd-hover-preview.yd-site-danbooru .yd-hover-tools button:hover { background:rgba(87,153,220,.18); border-color:var(--yd-accent); color:var(--yd-accent); }
+
+.yd-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--yd-accent);
+  color: #18181b;
+}
+.yd-badge-outline {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--yd-text);
+}
+.yd-post-downloads {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 10px 0 14px; padding: 10px 12px;
+  border: 1px solid var(--yd-border); border-radius: 10px;
+  background: var(--yd-surface); color: var(--yd-text);
+}
+.yd-post-downloads .yd-post-download-status {
+  flex-basis: 100%; color: var(--yd-muted); font-size: 11px;
+}
+.yd-post-downloads button {
+  min-height: 30px; padding: 0 11px; border: 1px solid var(--yd-border);
+  border-radius: 7px; background: var(--yd-surface-elev); color: var(--yd-text);
+  font: inherit; cursor: pointer;
+}
+.yd-post-downloads button:hover { border-color: var(--yd-accent); color: var(--yd-accent); }
+.yd-post-downloads button.yd-btn-accent { background: var(--yd-accent); color: #18181b; border-color: transparent; font-weight: 700; }
+.yd-post-downloads button:disabled { opacity: .55; cursor: wait; }
+.yd-download-busy { opacity: .82; cursor: wait !important; }
+.yd-download-busy::before {
+  content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 7px;
+  vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: yd-download-spin .7s linear infinite;
+}
+@keyframes yd-download-spin { to { transform: rotate(360deg); } }
+.yd-download-done { border-color: #58b889 !important; }
+.yd-download-error { border-color: #d96b6b !important; color: #ff9292 !important; }
+`;
+    if (masonryOnly) {
+      const fullCss = style.textContent;
+      const overlayStart = fullCss.indexOf('/* 独立极简瀑布流层 */');
+      const badgeStart = fullCss.indexOf('.yd-badge {', overlayStart);
+      style.textContent = `
+:root { --yd-accent:#ee8888; --yd-accent-hover:#d96b6b; --yd-bg:#18181b; --yd-surface:#222227; --yd-surface-elev:#2a2a31; --yd-border:rgba(238,136,136,.24); --yd-text:#f3f4f6; --yd-muted:#9ca3af; }
+body.yd-browse-lock { overflow:hidden !important; margin:0 !important; padding:0 !important; }
+.yd-capsule { display:inline-flex; align-items:center; gap:8px; padding:5px 10px 5px 12px; border-radius:999px; background:var(--yd-surface); border:1px solid var(--yd-border); color:var(--yd-text); user-select:none; }
+.yd-grip { color:var(--yd-muted); font-size:12px; letter-spacing:1px; line-height:1; }
+.yd-settings-site-icon { width:20px; height:20px; display:inline-flex; align-items:center; justify-content:center; border-radius:6px; font-size:11px; font-weight:800; line-height:1; flex:0 0 auto; }
+.yd-settings-site-icon.yd-site-yande { color:#fff; background:#d85b91; }
+.yd-settings-site-icon.yd-site-danbooru { color:#fff; background:#3579c5; }
+.yd-btn-accent { height:28px; padding:0 14px; border-radius:999px; border:0; background:var(--yd-accent); color:#18181b; font-size:12px; font-weight:700; cursor:pointer; }
+.yd-btn-ghost { height:28px; padding:0 11px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:var(--yd-surface-elev); color:var(--yd-text); font-size:12px; cursor:pointer; }
+.yd-select { height:28px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:var(--yd-bg); color:var(--yd-text); font-size:12px; cursor:pointer; }
+.yd-blur-toggle { display:inline-flex; align-items:center; gap:5px; color:var(--yd-text); font-size:12px; white-space:nowrap; cursor:pointer; }
+.yd-blur-toggle input { width:15px; height:15px; margin:0; accent-color:var(--yd-accent); cursor:pointer; }
+${overlayStart >= 0 && badgeStart > overlayStart ? fullCss.slice(overlayStart, badgeStart) : ''}
+${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
+`;
+    }
+    document.head.appendChild(style);
+  };
+
+  const bindClassicHotkeys = (isBrowseOpen) => {
+    window.addEventListener('keyup', (e) => {
+      if (isBrowseOpen()) return;
+      const tag = document.activeElement?.tagName || '';
+      if (/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(tag)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'arrowleft' || k === 'a') {
+        document.querySelector('.pagination > .previous_page')?.click();
+      } else if (k === 'arrowright' || k === 'd') {
+        document.querySelector('.pagination > .next_page')?.click();
+      } else if (k === 'w') {
+        const srcLink = Array.from(document.querySelectorAll('li')).find((li) =>
+          li.textContent?.includes('Source:')
+        )?.querySelector('a[href]');
+        srcLink?.click();
+      }
+    });
+
+    const sidebar =
+      document.querySelector('#post-list > div.sidebar') ||
+      document.querySelector('#post-view > div.sidebar');
+    if (sidebar && !sidebar.querySelector('[data-yd-hotkeys]')) {
+      const box = document.createElement('div');
+      box.setAttribute('data-yd-hotkeys', '1');
+      box.innerHTML = `
+        <h5>快捷键说明</h5>
+        <div style="color:#ee8888">上一页：A / ←</div>
+        <div style="color:#ee8888">下一页：D / →</div>
+        <div style="color:#ee8888">显示当前作品来源：W</div>
+      `;
+      sidebar.appendChild(box);
+    }
+  };
+
+  const initHoverPreview = () => {
+    if (document.getElementById('yd-hover-preview')) return;
+    const isDanbooru = location.hostname === 'danbooru.donmai.us';
+    const cardSelector = isDanbooru ? 'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li' : '#post-list-posts a.thumb';
+    const preview = document.createElement('div');
+    preview.id = 'yd-hover-preview';
+    preview.className = isDanbooru ? 'yd-site-danbooru' : 'yd-site-yande';
+    preview.innerHTML = '<div class="yd-hover-stage"><img alt="悬浮大图预览"></div><div class="yd-hover-tools"><button type="button" data-preview-zoom="out" aria-label="缩小窗口">−</button><span class="yd-hover-zoom-label">1.0×</span><button type="button" data-preview-zoom="in" aria-label="放大窗口">+</button><button type="button" data-preview-zoom="reset">重置</button></div>';
+    document.body.appendChild(preview);
+    const image = preview.querySelector('img');
+    const zoomLabel = preview.querySelector('.yd-hover-zoom-label');
+    let activeCard = null, hideTimer = null, upgradeTimer = null, requestToken = 0, pointerX = 0, pointerY = 0;
+
+    const getPreviewZoom = () => Math.max(1, Math.min(4, Number(readJson(STORAGE_KEYS.previewZoom, 1)) || 1));
+
+    const positionPreview = () => {
+      if (!preview.classList.contains('is-visible')) return;
+      const gap = 18;
+      const width = preview.offsetWidth || 380;
+      const height = preview.offsetHeight || 460;
+      let left = pointerX + gap;
+      let top = pointerY + gap;
+      if (left + width > window.innerWidth - 12) left = pointerX - width - gap;
+      if (top + height > window.innerHeight - 12) top = pointerY - height - gap;
+      preview.style.left = Math.max(12, Math.min(left, window.innerWidth - width - 12)) + 'px';
+      preview.style.top = Math.max(12, Math.min(top, window.innerHeight - height - 12)) + 'px';
+    };
+
+    // 调节外框窗口倍数（基准 380px × 460px 乘以倍数），加载大图时窗口外框尺寸保持恒定
+    const applyBoxScale = (value = getPreviewZoom()) => {
+      const scale = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
+      preview.style.setProperty('--yd-box-scale', String(scale));
+      zoomLabel.textContent = scale.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '×';
+      positionPreview();
+    };
+
+    const cancelUpgrade = () => { clearTimeout(upgradeTimer); upgradeTimer = null; requestToken += 1; };
+    const scheduleHide = () => {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        cancelUpgrade(); preview.classList.remove('is-visible');
+        image.removeAttribute('src'); image.classList.remove('yd-hover-sharp'); activeCard = null;
+      }, 240);
+    };
+    preview.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    preview.addEventListener('mouseleave', scheduleHide);
+    preview.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-preview-zoom]');
+      if (!button) return;
+      const current = getPreviewZoom();
+      const next = button.dataset.previewZoom === 'in' ? current + 0.25 : button.dataset.previewZoom === 'out' ? current - 0.25 : 1;
+      const safe = Math.max(1, Math.min(4, Math.round(next * 4) / 4));
+      writeJson(STORAGE_KEYS.previewZoom, safe);
+      applyBoxScale(safe);
+    });
+    const findImage = (card) => {
+      if (card.matches('a.thumb')) return card.querySelector('img');
+      const link = card.matches('a[href*="/posts/"]') ? card : card.querySelector('a[href*="/posts/"]');
+      return link?.querySelector('img') || card.querySelector('img');
+    };
+    const getCardId = (card) => isDanbooru ? getDanbooruPostId(card) : (Number((card.getAttribute('href') || '').match(/\/post\/show\/(\d+)/)?.[1]) || 0);
+    const fetchYandePost = async (id) => {
+      const response = await fetch('/post.json?api_version=2&tags=id:' + id, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      return Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || data);
+    };
+    const upgradePreview = async (card, token) => {
+      const id = getCardId(card);
+      if (!id) return;
+      try {
+        const post = isDanbooru ? await fetchDanbooruPost(id) : await fetchYandePost(id);
+        if (token !== requestToken || card !== activeCard || !post) return;
+        const sharpUrl = isDanbooru ? (post.large_file_url || post.file_url || '') : (post.sample_url || post.jpeg_url || post.file_url || '');
+        if (!sharpUrl || sharpUrl === image.src) return;
+        const sharpImage = new Image(); sharpImage.decoding = 'async';
+        sharpImage.onload = () => {
+          if (token !== requestToken || card !== activeCard) return;
+          image.src = sharpUrl;
+          image.classList.add('yd-hover-sharp');
+        };
+        sharpImage.src = sharpUrl;
+      } catch {}
+    };
+    const showPreview = (card, event) => {
+      const img = findImage(card);
+      if (!img) return;
+      const fastUrl = img.currentSrc || img.src || img.getAttribute('data-src') || '';
+      if (!fastUrl) return;
+      clearTimeout(hideTimer); cancelUpgrade(); activeCard = card;
+      pointerX = event.clientX; pointerY = event.clientY;
+      image.classList.remove('yd-hover-sharp');
+      if (image.src !== fastUrl) image.src = fastUrl;
+      preview.classList.add('is-visible');
+      applyBoxScale();
+      const token = requestToken;
+      upgradeTimer = setTimeout(() => upgradePreview(card, token), 320);
+    };
+    document.addEventListener('mouseover', (event) => {
+      if (preview.contains(event.target)) return;
+      let card = event.target.closest(cardSelector);
+      if (!card && isDanbooru) {
+        const link = event.target.closest('a[href*="/posts/"]');
+        if (link) card = link.closest('li, article, .post-preview') || link;
+      }
+      if (!card) return;
+      if (card === activeCard && preview.classList.contains('is-visible')) return;
+      showPreview(card, event);
+    });
+    document.addEventListener('mousemove', (event) => {
+      if (!activeCard || preview.contains(event.target)) return;
+      pointerX = event.clientX; pointerY = event.clientY; positionPreview();
+    });
+    document.addEventListener('mouseout', (event) => {
+      const card = event.target.closest(cardSelector);
+      if (!card || card !== activeCard || preview.contains(event.relatedTarget)) return;
+      if (event.relatedTarget && card.contains(event.relatedTarget)) return;
+      scheduleHide();
+    });
+    document.getElementById('yd-preview-zoom')?.addEventListener('input', (event) => applyBoxScale(Number(event.target.value)));
+    document.getElementById('yd-db-preview-zoom')?.addEventListener('input', (event) => applyBoxScale(Number(event.target.value)));
+  };
+
+  const initClassicToolbar = (onEnterBrowse) => {
+    if (/^\/user\/show\/\d+/.test(location.pathname)) return;
+    const postList = document.getElementById('post-list-posts');
+    if (!postList || document.getElementById('yd-toolbar')) return;
+
+    const toolbar = document.createElement('div');
+    toolbar.id = 'yd-toolbar';
+    toolbar.className = 'yd-capsule';
+    toolbar.innerHTML = `
+      <span class="yd-grip">⋮⋮</span>
+      <select id="yd-left-select" class="yd-select">
+        <option value="false">隐藏左侧边栏</option>
+        <option value="true">显示左侧边栏</option>
+      </select>
+      <label class="yd-toolbar-zoom" title="调整普通模式下作品预览的显示尺寸">
+        <span>预览查看尺寸</span>
+        <input id="yd-hd-range" type="range" min="1" max="4" step="0.25" aria-label="预览查看尺寸">
+        <output id="yd-hd-value">1.0×</output>
+      </label>
+      <button id="yd-settings-open" class="yd-settings-btn" type="button">预览浮窗倍数</button>
+      <button id="yd-enter-browse" class="yd-btn-accent" type="button">瀑布流模式</button>
+    `;
+    postList.parentNode.insertBefore(toolbar, postList);
+
+    const settings = document.createElement('div');
+    settings.id = 'yd-settings-panel';
+    settings.innerHTML = `
+      <section class="yd-settings-card" role="dialog" aria-modal="true" aria-label="脚本设置">
+        <div class="yd-settings-head">
+          <span class="yd-settings-title"><span class="yd-settings-site-icon yd-site-yande">Y</span> Yande.re · 预览设置</span>
+          <button type="button" class="yd-settings-close" data-settings-close aria-label="关闭">×</button>
+        </div>
+        <div class="yd-settings-row">
+          <label for="yd-preview-zoom">预览浮窗窗口倍数（基准 380×460）</label>
+          <span class="yd-settings-value" data-preview-zoom-value>1.0×</span>
+        </div>
+        <input id="yd-preview-zoom" class="yd-settings-range" type="range" min="1" max="4" step="0.25">
+        <div class="yd-preview-demo-wrap"><div class="yd-preview-demo" data-preview-demo><img data-preview-demo-image alt="预览浮窗实时示例"><span>预览浮窗</span></div></div>
+        <div class="yd-settings-hint">拖动滑块调整悬停预览外框窗口倍数（1× 为 380×460），加载大图时窗口外框尺寸保持恒定。</div>
+        <div class="yd-settings-footer">
+          <button type="button" class="yd-settings-reset" data-settings-reset>恢复默认</button>
+          <button type="button" class="yd-settings-done" data-settings-close>完成</button>
+        </div>
+      </section>
+    `;
+    document.body.appendChild(settings);
+    const zoomInput = settings.querySelector('#yd-preview-zoom');
+    const zoomValue = settings.querySelector('[data-preview-zoom-value]');
+    const syncZoomSetting = (value) => {
+      const safe = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
+      writeJson(STORAGE_KEYS.previewZoom, safe);
+      zoomInput.value = String(safe);
+      zoomValue.textContent = `${safe.toFixed(2).replace(/0$/, '').replace(/\.$/, '')}×`;
+      const demo = settings.querySelector('[data-preview-demo]');
+      if (demo) demo.style.setProperty('--yd-demo-scale', String(safe));
+    };
+    syncZoomSetting(readJson(STORAGE_KEYS.previewZoom, 1));
+    const demoImage = settings.querySelector('[data-preview-demo-image]');
+    const sampleThumb = document.querySelector('#post-list-posts a.thumb img');
+    if (demoImage && sampleThumb) demoImage.src = sampleThumb.currentSrc || sampleThumb.src;
+    document.getElementById('yd-settings-open').addEventListener('click', () => settings.classList.add('is-open'));
+    settings.querySelectorAll('[data-settings-close]').forEach((button) => button.addEventListener('click', () => settings.classList.remove('is-open')));
+    settings.addEventListener('click', (event) => { if (event.target === settings) settings.classList.remove('is-open'); });
+    settings.querySelector('[data-settings-reset]').addEventListener('click', () => syncZoomSetting(1));
+    zoomInput.addEventListener('input', () => syncZoomSetting(zoomInput.value));
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') settings.classList.remove('is-open'); });
+
+    const applyLeft = (val) => {
+      writeJson(STORAGE_KEYS.leftBar, Boolean(val));
+      const el = document.querySelector('#post-list > .sidebar');
+      if (el) el.setAttribute('data-yd-left', String(Boolean(val)));
+    };
+    const hdRange = document.getElementById('yd-hd-range');
+    const hdValue = document.getElementById('yd-hd-value');
+    const applyHD = (value) => {
+      const safeScale = Math.max(1, Math.min(4, Math.round(Number(value || 1) * 4) / 4));
+      writeJson(STORAGE_KEYS.imageHD, safeScale);
+      hdRange.value = String(safeScale);
+      hdValue.textContent = `${safeScale.toFixed(2).replace(/0$/, '').replace(/\.$/, '')}×`;
+      document.querySelectorAll('#post-list-posts > li > .inner').forEach((el) => {
+        el.style.zoom = String(safeScale);
+      });
+    };
+    const leftSel = document.getElementById('yd-left-select');
+
+    const initLeft = readJson(STORAGE_KEYS.leftBar, true);
+    const initHD = readJson(STORAGE_KEYS.imageHD, 1);
+    leftSel.value = String(Boolean(initLeft));
+    applyLeft(initLeft);
+    applyHD(initHD);
+    leftSel.addEventListener('change', () => applyLeft(leftSel.value === 'true'));
+    hdRange.addEventListener('input', () => applyHD(hdRange.value));
+    document.getElementById('yd-enter-browse').addEventListener('click', onEnterBrowse);
+  };
+
+  const syncRatingStates = (_mode, ageState, nativeState) => ({ ageState, nativeState });
+
+  const saveRatingStates = (ageState, nativeState) => {
+    writeJson(STORAGE_KEYS.ratingAgeState, ageState);
+    writeJson(STORAGE_KEYS.ratingNativeState, nativeState);
+  };
+
+  const loadRatingStates = (isDanbooru) => {
+    const legacyQ = Boolean(readJson(STORAGE_KEYS.ratingQ, true));
+    const legacyE = Boolean(readJson(STORAGE_KEYS.ratingE, false));
+    const mode = readJson(STORAGE_KEYS.ratingMode, 'age') === 'native' ? 'native' : 'age';
+    const storedAgeState = readJson(STORAGE_KEYS.ratingAgeState, null);
+    const ageState = {
+      sfw: storedAgeState?.sfw ?? true,
+      nsfw: storedAgeState?.nsfw ?? (
+        storedAgeState && ('mid' in storedAgeState || 'adult' in storedAgeState)
+          ? Boolean(storedAgeState.mid || storedAgeState.adult)
+          : true
+      ),
+    };
+    const nativeDefaults = isDanbooru
+      ? { g: true, s: true, q: legacyQ, e: legacyE }
+      : { s: true, q: legacyQ, e: legacyE };
+    const nativeState = { ...nativeDefaults, ...(readJson(STORAGE_KEYS.ratingNativeState, {}) || {}) };
+    saveRatingStates(ageState, nativeState);
+    return { mode, ageState, nativeState };
+  };
+
+  const getSiteBadgeHtml = (isDanbooru) => {
+    if (isDanbooru) {
+      return '<span class="yd-settings-site-icon yd-site-danbooru" title="Danbooru">D</span>';
+    }
+    const initial = /konachan/i.test(location.hostname) ? 'K' : 'Y';
+    return `<span class="yd-settings-site-icon yd-site-yande" title="${location.hostname}">${initial}</span>`;
+  };
+
+  class MasonryBrowser {
+    constructor() {
+      this.posts = [];
+      this.seenIds = new Set();
+      this.isDanbooru = location.hostname === 'danbooru.donmai.us';
+      this.isDanbooruIqdb = this.isDanbooru && location.pathname === '/iqdb_queries';
+      this.iqdbLoaded = false;
+      this.params = new URLSearchParams(location.search);
+      const startPage = Math.max(1, Number(this.params.get('page')) || 1);
+      this.params.set('page', String(startPage));
+
+      const ratingPrefs = loadRatingStates(this.isDanbooru);
+      this.ratingMode = ratingPrefs.mode;
+      this.ratingAgeState = ratingPrefs.ageState;
+      this.ratingNativeState = ratingPrefs.nativeState;
+      this.colsCount = Math.max(2, Math.min(12, Number(readJson(STORAGE_KEYS.cols, 5)) || 5));
+      this.lightBlur = Boolean(readJson(STORAGE_KEYS.lightBlur, true));
+
+      this.isOpen = false;
+      this.loading = false;
+      this.noMore = false;
+      this.userScrolled = false;
+      this.activeIndex = -1;
+      this.viewerVariantKey = 'sample';
+
+      this.overlay = null;
+      this.scrollArea = null;
+      this.gridEl = null;
+      this.footerEl = null;
+      this.statEl = null;
+      this.colSelect = null;
+
+      this.lightbox = null;
+      this.stageEl = null;
+      this.stageImg = null;
+      this.zoomScale = 1;
+      this.panX = 0;
+      this.panY = 0;
+      this.dockMeta = null;
+      this.dockActions = null;
+
+      this.observer = null;
+      this.dwellObserver = null;
+      this.dwellTimers = new WeakMap();
+      this.loadObserver = null;
+      this.initialized = false;
+    }
+
+    getRatingKey(post) {
+      const rating = String(post?.rating || '').toLowerCase();
+      if (this.isDanbooru) return ['g', 's', 'q', 'e'].includes(rating) ? rating : 'g';
+      return ['s', 'q', 'e'].includes(rating) ? rating : 's';
+    }
+
+    getRatingGroup(post) {
+      const rating = this.getRatingKey(post);
+      if (this.isDanbooru) return rating === 'g' ? 'sfw' : 'nsfw';
+      return rating === 's' ? 'sfw' : 'nsfw';
+    }
+
+    getRatingDisplay(post) {
+      const rating = this.getRatingKey(post);
+      if (this.ratingMode === 'native') {
+        const names = { g: 'G · General', s: 'S · Sensitive', q: 'Q · Questionable', e: 'E · Explicit' };
+        return {
+          label: names[rating] || rating.toUpperCase(),
+          className: rating === 'g' || (!this.isDanbooru && rating === 's') ? 'yd-rating-safe' : rating === 's' || rating === 'q' ? 'yd-rating-mid' : 'yd-rating-adult',
+        };
+      }
+      const group = this.getRatingGroup(post);
+      const names = { sfw: 'SFW', nsfw: 'NSFW' };
+      return { label: names[group], className: group === 'sfw' ? 'yd-rating-safe' : 'yd-rating-adult' };
+    }
+
+    isAllowed(post) {
+      if (!post) return false;
+      if (this.ratingMode === 'age') {
+        return Boolean(this.ratingAgeState[this.getRatingGroup(post)] ?? true);
+      }
+      const rating = this.getRatingKey(post);
+      return Boolean(this.ratingNativeState[rating] ?? true);
+    }
+
+    getThumbUrl(post) {
+      if (!post) return '';
+      if (this.isDanbooru) return post.preview_file_url || post.large_file_url || post.file_url || '';
+      return post.preview_url || post.sample_url || post.jpeg_url || post.file_url || '';
+    }
+
+    getCardUpgradeUrl(post) {
+      if (!post) return '';
+      const thumbUrl = this.getThumbUrl(post);
+      const sharpUrl = this.isDanbooru
+        ? (post.large_file_url || post.file_url || '')
+        : (post.sample_url || post.jpeg_url || post.file_url || '');
+      return sharpUrl && sharpUrl !== thumbUrl ? sharpUrl : '';
+    }
+
+    getPostVariants(post) {
+      if (!post) return [];
+      if (this.isDanbooru) {
+        return [
+          { key: 'original', label: '原图', url: post.file_url, width: post.image_width, height: post.image_height, size: post.file_size },
+          { key: 'jpeg', label: 'JPEG', url: post.large_file_url || post.file_url, width: post.large_file_width, height: post.large_file_height, size: post.large_file_size || post.file_size },
+          { key: 'sample', label: '样图', url: post.preview_file_url, width: post.preview_file_width, height: post.preview_file_height, size: post.preview_file_size },
+        ];
+      }
+      return [
+        { key: 'original', label: '原图', url: post.file_url, width: post.width, height: post.height, size: post.file_size },
+        { key: 'jpeg', label: 'JPEG', url: post.jpeg_url, width: post.jpeg_width, height: post.jpeg_height, size: post.jpeg_file_size },
+        { key: 'sample', label: '样图', url: post.sample_url, width: post.sample_width, height: post.sample_height, size: post.sample_file_size },
+      ];
+    }
+
+    getInitialViewerVariantKey(post) {
+      const variants = this.getPostVariants(post);
+      const sample = variants.find((v) => v.key === 'sample' && v.url);
+      if (sample) return 'sample';
+      const jpeg = variants.find((v) => v.key === 'jpeg' && v.url);
+      if (jpeg) return 'jpeg';
+      const orig = variants.find((v) => v.key === 'original' && v.url);
+      return orig ? 'original' : 'sample';
+    }
+
+    getViewerUrl(post, key = this.viewerVariantKey) {
+      const variants = this.getPostVariants(post);
+      const matched = variants.find((v) => v.key === key && v.url);
+      if (matched) return matched.url;
+      return (variants.find((v) => v.url)?.url) || '';
+    }
+
+    clearDwellTimer(img) {
+      const timer = this.dwellTimers.get(img);
+      if (timer) {
+        clearTimeout(timer);
+        this.dwellTimers.delete(img);
+      }
+    }
+
+    startSharpUpgradeAfterDwell(img, token) {
+      if (!img || !img.isConnected) return;
+      const upgradeUrl = img.getAttribute('data-upgrade-src');
+      if (!upgradeUrl || img.dataset.upgradeState === 'done' || img.dataset.upgradeState === 'loading') return;
+
+      this.clearDwellTimer(img);
+      const timer = window.setTimeout(() => {
+        this.dwellTimers.delete(img);
+        if (!this.isOpen || !img.isConnected || img.dataset.viewToken !== String(token)) return;
+        const targetUrl = img.getAttribute('data-upgrade-src');
+        if (!targetUrl) return;
+        img.dataset.upgradeState = 'loading';
+
+        const loader = new Image();
+        loader.decoding = 'async';
+        loader.onload = () => {
+          if (!this.isOpen || !img.isConnected || img.dataset.viewToken !== String(token)) return;
+          if (img.getAttribute('data-in-view') !== '1') {
+            img.dataset.upgradeState = 'aborted';
+            return;
+          }
+          img.removeAttribute('data-upgrade-src');
+          img.dataset.upgradeState = 'done';
+          img.src = targetUrl;
+          img.classList.add('yd-img-sharp');
+        };
+        loader.onerror = () => {
+          if (img.isConnected) img.classList.add('yd-img-sharp');
+        };
+        loader.src = targetUrl;
+      }, 350);
+
+      this.dwellTimers.set(img, timer);
+    }
+
+    buildDom() {
+      if (this.initialized) return;
+      this.initialized = true;
+
+      const overlay = document.createElement('div');
+      overlay.id = 'yd-masonry-overlay';
+      overlay.innerHTML = `
+        <div class="yd-topbar">
+          <div class="yd-capsule">
+            <span class="yd-grip">⋮⋮</span>
+            ${getSiteBadgeHtml(this.isDanbooru)}
+            <button type="button" class="yd-btn-ghost" data-action="exit">退出浏览</button>
+          </div>
+          <span class="yd-stat" data-role="stat">0 Posts</span>
+          <div class="yd-filter-wrap" data-role="rating-filter">
+            <button type="button" class="yd-filter-mode" data-action="rating-mode" title="点击切换年龄分级 / 原生分级">年龄分级</button>
+            <div class="yd-filter-items" data-role="rating-filter-items"></div>
+          </div>
+          <select class="yd-select" data-role="cols" aria-label="列数">
+            ${[2, 3, 4, 5, 6, 8, 10, 12]
+              .map((n) => `<option value="${n}">${n}列</option>`)
+              .join('')}
+          </select>
+          <label class="yd-blur-toggle" title="先加载缩略图，停留后按需加载清晰图">
+            <input type="checkbox" data-role="light-blur">
+            <span>模糊加载</span>
+          </label>
+          <span class="yd-spacer"></span>
+          <span class="yd-ver">v3.4.9</span>
+        </div>
+        <div class="yd-masonry-scroll" data-role="scroll">
+          <div class="yd-masonry-grid" data-role="grid"></div>
+          <div class="yd-load-footer" data-role="footer">向下滚动加载更多</div>
+        </div>
+        <div class="yd-lightbox" data-role="lightbox">
+          <div class="yd-lightbox-panel">
+            <div class="yd-stage" data-role="stage">
+              <img alt="preview" data-role="stage-img" />
+            </div>
+            <div class="yd-dock">
+              <div class="yd-dock-section" data-role="dock-meta"></div>
+              <div class="yd-dock-group" data-role="dock-actions"></div>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const actionBarStyle = document.createElement('style');
+      actionBarStyle.id = 'yd-lightbox-action-bar-style';
+      actionBarStyle.textContent = `
+.yd-lightbox-panel { width: min(1140px, 96vw); box-sizing: border-box; }
+.yd-dock { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 8px; overflow: visible; }
+.yd-dock-section { display: contents; }
+.yd-dock-section-title { display: none; }
+.yd-dock-group { display: flex; width: 100%; min-width: 0; }
+.yd-dock[data-layout="actions"] { gap: 7px; }
+.yd-lightbox-info-line { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; min-height: 20px; padding: 0 2px; color: var(--yd-muted); font-size: 11px; line-height: 1.4; }
+.yd-lightbox-info-line span { white-space: nowrap; }
+.yd-lightbox-info-line strong { color: var(--yd-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.yd-lightbox-current-spec { color: var(--yd-accent); font-weight: 600; }
+.yd-lightbox-variants { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.yd-lightbox-variants span { white-space: nowrap; }
+.yd-action-bar { display: flex; width: 100%; min-width: 0; min-height: 58px; overflow: hidden; border-radius: 9px; background: #fff; }
+.yd-action-segment { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 3px; border: 0; border-radius: 0; color: #fff; font: inherit; cursor: pointer; transition: filter .15s ease; }
+.yd-action-segment.download { flex-grow: 1.2; }
+.yd-action-segment:hover { filter: brightness(1.12); }
+.yd-action-segment:disabled { opacity: .65; cursor: wait; }
+.yd-action-segment svg { width: 17px; height: 17px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.yd-action-segment span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.2; }
+.yd-action-segment.yd-action-site { background: #7953B8; }
+.yd-action-segment.yd-action-source { background: #9673CE; }
+.yd-action-segment.yd-action-fav { background: #D94C58; }
+.yd-action-segment.yd-action-close { flex: .85 1 0; background: #fff; color: #555; border-left: 1px solid #e5e5e5; }
+.yd-action-bar.yd-site-yande .yd-action-original { background: #D85B91; }
+.yd-action-bar.yd-site-yande .yd-action-jpeg { background: #E36FA2; }
+.yd-action-bar.yd-site-yande .yd-action-sample { background: #EC8BB5; }
+.yd-action-bar.yd-site-danbooru .yd-action-original { background: #3579C5; }
+.yd-action-bar.yd-site-danbooru .yd-action-jpeg { background: #478FD5; }
+.yd-action-bar.yd-site-danbooru .yd-action-sample { background: #65A7E2; }
+@media (max-width: 560px) {
+  .yd-lightbox-panel { padding: 8px; }
+  .yd-dock { padding: 6px; }
+  .yd-action-bar { min-height: 54px; }
+  .yd-action-segment { padding: 5px 1px; gap: 3px; }
+  .yd-action-segment svg { width: 16px; height: 16px; }
+  .yd-action-segment span { font-size: 9px; }
+}
+      `;
+      document.head.appendChild(actionBarStyle);
+
+      this.overlay = overlay;
+      this.scrollArea = overlay.querySelector('[data-role="scroll"]');
+      this.gridEl = overlay.querySelector('[data-role="grid"]');
+      this.footerEl = overlay.querySelector('[data-role="footer"]');
+      this.statEl = overlay.querySelector('[data-role="stat"]');
+      this.ratingModeBtn = overlay.querySelector('[data-action="rating-mode"]');
+      this.ratingFilterItems = overlay.querySelector('[data-role="rating-filter-items"]');
+      this.colSelect = overlay.querySelector('[data-role="cols"]');
+      this.lightBlurToggle = overlay.querySelector('[data-role="light-blur"]');
+      this.lightBlurToggle.checked = this.lightBlur;
+      overlay.classList.toggle('yd-light-blur', this.lightBlur);
+      this.lightBlurToggle.addEventListener('change', () => {
+        this.lightBlur = this.lightBlurToggle.checked;
+        writeJson(STORAGE_KEYS.lightBlur, this.lightBlur);
+        this.overlay.classList.toggle('yd-light-blur', this.lightBlur);
+      });
+      this.lightbox = overlay.querySelector('[data-role="lightbox"]');
+      this.stageEl = overlay.querySelector('[data-role="stage"]');
+      this.stageImg = overlay.querySelector('[data-role="stage-img"]');
+      this.stageImg.addEventListener('dragstart', (e) => e.preventDefault());
+      this._viewerLoadToken = 0;
+      this._viewerDwellTimer = null;
+      this.dockMeta = overlay.querySelector('[data-role="dock-meta"]');
+      this.dockActions = overlay.querySelector('[data-role="dock-actions"]');
+
+      this.colSelect.value = String(this.colsCount);
+      this.syncFilterButtons();
+
+      overlay.querySelector('[data-action="exit"]').addEventListener('click', () => this.close());
+      this.ratingModeBtn.addEventListener('click', () => {
+        this.ratingMode = this.ratingMode === 'age' ? 'native' : 'age';
+        writeJson(STORAGE_KEYS.ratingMode, this.ratingMode);
+        this.syncFilterButtons();
+        this.renderGrid();
+        if (this.activeIndex >= 0) this.renderLightbox();
+      });
+      this.ratingFilterItems.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-rating-key]');
+        if (!button) return;
+        const key = button.dataset.ratingKey;
+        const state = this.ratingMode === 'age' ? this.ratingAgeState : this.ratingNativeState;
+        state[key] = !state[key];
+        syncRatingStates(this.ratingMode, this.ratingAgeState, this.ratingNativeState, this.isDanbooru);
+        saveRatingStates(this.ratingAgeState, this.ratingNativeState);
+        this.syncFilterButtons();
+        this.renderGrid();
+      });
+      this.colSelect.addEventListener('change', () => {
+        this.colsCount = Math.max(2, Math.min(12, Number(this.colSelect.value) || 5));
+        writeJson(STORAGE_KEYS.cols, this.colsCount);
+        this.renderGrid();
+      });
+
+      this.loadObserver = new IntersectionObserver((entries) => {
+        if (!this.isOpen || this.loading || this.noMore) return;
+        if (entries.some((entry) => entry.isIntersecting)) this.fetchPage(false);
+      }, { root: this.scrollArea, rootMargin: '900px 0px' });
+      this.loadObserver.observe(this.footerEl);
+
+      this.gridEl.addEventListener('click', (e) => {
+        const card = e.target.closest('.yd-card[data-post-index]');
+        if (!card || !this.gridEl.contains(card)) return;
+        this.openLightbox(Number(card.dataset.postIndex));
+      });
+      this.gridEl.addEventListener('auxclick', (e) => {
+        if (e.button !== 1) return;
+        const card = e.target.closest('.yd-card[data-post-id]');
+        if (!card || !this.gridEl.contains(card)) return;
+        e.preventDefault();
+        window.open(`/post/show/${encodeURIComponent(card.dataset.postId)}`, '_blank', 'noopener,noreferrer');
+      });
+
+      this.lightbox.addEventListener('click', (e) => {
+        if (e.target === this.lightbox) this.closeLightbox();
+      });
+      this.stageEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        this.zoomLightbox(e.deltaY > 0 ? -0.1 : 0.1, e.clientX, e.clientY);
+      }, { passive: false });
+
+      this.stageEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || this.zoomScale <= 1) return;
+        e.preventDefault();
+        this._dragPointerId = e.pointerId;
+        this._dragStartX = e.clientX;
+        this._dragStartY = e.clientY;
+        this._dragOriginX = this.panX;
+        this._dragOriginY = this.panY;
+        this.stageEl.classList.add('is-dragging');
+        this.stageEl.setPointerCapture(e.pointerId);
+      });
+      this.stageEl.addEventListener('pointermove', (e) => {
+        if (this._dragPointerId !== e.pointerId) return;
+        this.panX = this._dragOriginX + e.clientX - this._dragStartX;
+        this.panY = this._dragOriginY + e.clientY - this._dragStartY;
+        this.applyLightboxTransform();
+      });
+      const endPan = (e) => {
+        if (this._dragPointerId !== e.pointerId) return;
+        this._dragPointerId = null;
+        this.stageEl.classList.remove('is-dragging');
+      };
+      this.stageEl.addEventListener('pointerup', endPan);
+      this.stageEl.addEventListener('pointercancel', endPan);
+      this.stageEl.addEventListener('lostpointercapture', endPan);
+
+      window.addEventListener('keydown', (e) => {
+        if (!this.isOpen || this.activeIndex < 0) return;
+        if (e.key === 'Escape') this.closeLightbox();
+        else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') this.stepLightbox(-1);
+        else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') this.stepLightbox(1);
+      });
+
+      this.observer = new IntersectionObserver(
+        (entries) => {
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (!entry.isIntersecting) continue;
+            const img = entry.target;
+            const src = img.getAttribute('data-src');
+            if (src && !img.getAttribute('src')) {
+              img.decoding = 'async';
+              img.loading = 'lazy';
+              img.fetchPriority = 'low';
+              img.setAttribute('src', src);
+              img.removeAttribute('data-src');
+            }
+            this.observer.unobserve(img);
+          }
+        },
+        { root: this.scrollArea, rootMargin: '250px 0px' }
+      );
+
+      this.dwellObserver = new IntersectionObserver(
+        (entries) => {
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            const img = entry.target;
+            if (entry.isIntersecting) {
+              img.dataset.inView = '1';
+              const token = Number(img.dataset.viewToken || 0);
+              this.startSharpUpgradeAfterDwell(img, token);
+            } else {
+              img.dataset.inView = '0';
+              this.clearDwellTimer(img);
+              if (img.dataset.upgradeState === 'loading') {
+                img.dataset.upgradeState = 'aborted';
+              }
+            }
+          }
+        },
+        { root: this.scrollArea, threshold: 0.15 }
+      );
+
+      this._colEls = [];
+      this._colRatios = [];
+      this._renderedCount = 0;
+    }
+
+    syncFilterButtons() {
+      if (!this.ratingModeBtn || !this.ratingFilterItems) return;
+      this.ratingModeBtn.textContent = this.ratingMode === 'age' ? '年龄分级' : '原生分级';
+      const items = this.ratingMode === 'age'
+        ? [{ key: 'sfw', label: 'SFW' }, { key: 'nsfw', label: 'NSFW' }]
+        : (this.isDanbooru
+          ? [{ key: 'g', label: 'G' }, { key: 's', label: 'S' }, { key: 'q', label: 'Q' }, { key: 'e', label: 'E' }]
+          : [{ key: 's', label: 'S' }, { key: 'q', label: 'Q' }, { key: 'e', label: 'E' }]);
+      const state = this.ratingMode === 'age' ? this.ratingAgeState : this.ratingNativeState;
+      this.ratingFilterItems.innerHTML = items.map(({ key, label }, index) => {
+        const tone = items.length === 2 ? (index === 0 ? 1 : 4) : (index + 1);
+        return `<button type="button" class="yd-filter-item ${state[key] ? 'is-active' : ''}" data-rating-key="${key}" data-tone="${tone}" aria-pressed="${Boolean(state[key])}">${label}</button>`;
+      }).join('');
+    }
+
+    async open() {
+      this.buildDom();
+      this.isOpen = true;
+      document.body.classList.add('yd-browse-lock');
+      this.overlay.classList.add('is-open');
+      if (this.posts.length === 0) {
+        await this.fetchPage(true);
+      } else {
+        this.renderGrid(false);
+        if (this.loadObserver && this.footerEl) {
+          this.loadObserver.unobserve(this.footerEl);
+          this.loadObserver.observe(this.footerEl);
+        }
+      }
+    }
+
+    close() {
+      this.closeLightbox();
+      this.isOpen = false;
+      if (this.dwellObserver) {
+        this.gridEl?.querySelectorAll('img').forEach((img) => {
+          this.clearDwellTimer(img);
+          this.dwellObserver.unobserve(img);
+        });
+      }
+      document.body.classList.remove('yd-browse-lock');
+      this.overlay.classList.remove('is-open');
+    }
+
+    async fetchPage(isInitial) {
+      if (this.loading || this.noMore) return;
+      this.loading = true;
+      this.footerEl.textContent = '正在加载中...';
+
+      const page = Math.max(1, Number(this.params.get('page')) || 1);
+      this.params.set('page', String(page));
+
+      try {
+        let list;
+        if (this.isDanbooru && this.isDanbooruIqdb) {
+          if (this.iqdbLoaded) {
+            this.noMore = true;
+            this.footerEl.textContent = '已显示当前相似图结果';
+            return;
+          }
+          this.iqdbLoaded = true;
+          this.footerEl.textContent = '正在整理相似图结果…';
+          const ids = [...new Set([...document.querySelectorAll('a[href*="/posts/"]')]
+            .map((a) => Number((a.getAttribute('href') || '').match(/\/posts\/(\d+)/)?.[1]))
+            .filter((id) => id > 0))];
+          const records = await Promise.all(ids.map((id) => fetchDanbooruPost(id).catch(() => null)));
+          list = records.filter(Boolean);
+          this.noMore = true;
+        } else {
+          const apiParams = new URLSearchParams();
+          if (this.isDanbooru) {
+            const tags = this.params.get('tags');
+            if (tags) apiParams.set('tags', tags);
+            apiParams.set('limit', '100');
+            apiParams.set('page', String(page));
+          } else {
+            for (const [key, value] of this.params.entries()) apiParams.append(key, value);
+          }
+          const apiPath = this.isDanbooru ? '/posts.json' : `${location.pathname}.json`;
+          const apiUrl = `${location.origin}${apiPath}?${apiParams.toString()}`;
+          const res = await fetch(apiUrl, { credentials: 'same-origin' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          list = await res.json();
+        }
+        let added = 0;
+        if (Array.isArray(list) && list.length > 0) {
+          if (!isInitial) {
+            history.replaceState('', '', `${location.pathname}?${this.params.toString()}`);
+          }
+          for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (!item || typeof item !== 'object' || this.seenIds.has(item.id)) continue;
+            this.seenIds.add(item.id);
+            this.posts.push(item);
+            added++;
+          }
+          this.params.set('page', String(page + 1));
+          this.footerEl.textContent = added > 0 ? '继续滚动以加载更多' : '没有更多内容';
+          this.footerEl.onclick = null;
+          this.footerEl.style.cursor = '';
+          if (added === 0) this.noMore = true;
+          this.renderGrid(true);
+        } else {
+          this.noMore = true;
+          this.footerEl.textContent = '没有更多内容';
+          this.footerEl.onclick = null;
+          this.footerEl.style.cursor = '';
+        }
+      } catch (err) {
+        console.warn('[Yande.re 中文增强·高性能瀑布流] 加载失败:', err);
+        this.footerEl.textContent = '加载失败，点击重试';
+        this.footerEl.style.cursor = 'pointer';
+        this.footerEl.onclick = () => {
+          this.footerEl.onclick = null;
+          this.footerEl.style.cursor = '';
+          this.fetchPage(false);
+        };
+      } finally {
+        this.loading = false;
+        if (this.isOpen && !this.noMore) {
+          requestAnimationFrame(() => {
+            if (!this.isOpen || this.loading || this.noMore) return;
+            const footerRect = this.footerEl.getBoundingClientRect();
+            const scrollRect = this.scrollArea.getBoundingClientRect();
+            if (footerRect.top <= scrollRect.bottom + 900) this.fetchPage(false);
+          });
+        }
+      }
+    }
+
+    ensureColumns(safeColsCount) {
+      if (this._colEls && this._colEls.length === safeColsCount) return false;
+      this._colEls = [];
+      this._colRatios = [];
+      this.gridEl.innerHTML = '';
+      for (let c = 0; c < safeColsCount; c++) {
+        const colEl = document.createElement('div');
+        colEl.className = 'yd-masonry-col';
+        this.gridEl.appendChild(colEl);
+        this._colEls.push(colEl);
+        this._colRatios.push(0);
+      }
+      return true;
+    }
+
+    createCardElement(post, index) {
+      const w = Number(post.width) || 1;
+      const h = Number(post.height) || 1;
+      const aspect = w / h;
+
+      const card = document.createElement('div');
+      card.className = 'yd-card';
+      card.dataset.postIndex = String(index);
+      card.dataset.postId = String(post.id);
+
+      const box = document.createElement('div');
+      box.className = 'yd-card-box';
+      box.style.aspectRatio = String(aspect);
+
+      if (this.isAllowed(post)) {
+        const img = document.createElement('img');
+        img.alt = `Post ${post.id}`;
+        img.decoding = 'async';
+        img.loading = 'lazy';
+        img.fetchPriority = 'low';
+        img.classList.add('yd-img-loading');
+        img.dataset.viewToken = String(index + 1);
+        img.dataset.upgradeState = 'idle';
+
+        const thumbUrl = this.getThumbUrl(post);
+        const upgradeUrl = this.getCardUpgradeUrl(post);
+        if (thumbUrl) img.setAttribute('data-src', thumbUrl);
+        if (upgradeUrl) img.setAttribute('data-upgrade-src', upgradeUrl);
+
+        img.addEventListener('load', () => {
+          img.classList.remove('yd-img-loading');
+          if (!img.getAttribute('data-upgrade-src')) {
+            img.classList.add('yd-img-sharp');
+          } else if (img.dataset.inView === '1') {
+            this.startSharpUpgradeAfterDwell(img, Number(img.dataset.viewToken || 0));
+          }
+        }, { once: true });
+
+        img.addEventListener('error', () => {
+          img.classList.remove('yd-img-loading');
+          this.clearDwellTimer(img);
+        }, { once: true });
+
+        box.appendChild(img);
+        if (this.observer) this.observer.observe(img);
+        if (this.dwellObserver) this.dwellObserver.observe(img);
+      } else {
+        const blocked = document.createElement('div');
+        blocked.className = 'yd-card-blocked';
+        blocked.textContent = String(post.rating || '?').toUpperCase();
+        box.appendChild(blocked);
+      }
+
+      card.appendChild(box);
+      if (this.isDanbooru) {
+        const actions = document.createElement('div');
+        actions.className = 'yd-db-masonry-card-tools';
+        actions.append(
+          makeDanbooruButton('大图', post.id, 'large'),
+          makeDanbooruButton('原图', post.id, 'original', true),
+        );
+        card.appendChild(actions);
+      }
+      return { card, heightRatio: h / w };
+    }
+
+    renderGrid(appendOnly = false) {
+      if (!this.gridEl) return;
+      const safeColsCount = Math.max(2, Math.min(12, Number(this.colsCount) || 5));
+      this.statEl.textContent = `${this.posts.length} Posts`;
+
+      const rebuilt = this.ensureColumns(safeColsCount);
+      const startIdx = appendOnly && !rebuilt ? this._renderedCount : 0;
+
+      if (!appendOnly || rebuilt) {
+        if (this.observer) this.observer.disconnect();
+        if (this.dwellObserver) this.dwellObserver.disconnect();
+        this.gridEl.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
+        for (let c = 0; c < this._colEls.length; c++) {
+          this._colEls[c].innerHTML = '';
+          this._colRatios[c] = 0;
+        }
+      }
+
+      const frags = this._colEls.map(() => document.createDocumentFragment());
+
+      for (let i = startIdx; i < this.posts.length; i++) {
+        const post = this.posts[i];
+        if (!post || typeof post !== 'object') continue;
+
+        let minIdx = 0;
+        for (let c = 1; c < this._colRatios.length; c++) {
+          if (this._colRatios[c] < this._colRatios[minIdx]) {
+            minIdx = c;
+          }
+        }
+
+        const { card, heightRatio } = this.createCardElement(post, i);
+        this._colRatios[minIdx] += heightRatio;
+        frags[minIdx].appendChild(card);
+      }
+
+      for (let c = 0; c < this._colEls.length; c++) {
+        if (frags[c].childNodes.length > 0) {
+          this._colEls[c].appendChild(frags[c]);
+        }
+      }
+
+      this._renderedCount = this.posts.length;
+    }
+
+    openLightbox(index) {
+      if (index < 0 || index >= this.posts.length) return;
+      this.activeIndex = index;
+      this.viewerVariantKey = this.getInitialViewerVariantKey(this.posts[index]);
+      this.lightbox.classList.add('is-open');
+      this.renderLightbox();
+      this.zoomScale = 1;
+      this.panX = 0;
+      this.panY = 0;
+      this.applyLightboxTransform();
+    }
+
+    closeLightbox() {
+      this._viewerLoadToken += 1;
+      if (this._viewerDwellTimer) {
+        clearTimeout(this._viewerDwellTimer);
+        this._viewerDwellTimer = null;
+      }
+      this.activeIndex = -1;
+      if (this.lightbox) this.lightbox.classList.remove('is-open');
+      this.zoomScale = 1;
+      this.panX = 0;
+      this.panY = 0;
+      this.applyLightboxTransform();
+      if (this.stageEl) this.stageEl.classList.remove('is-dragging');
+    }
+
+    stepLightbox(delta) {
+      let next = this.activeIndex + delta;
+      while (next >= 0 && next < this.posts.length) {
+        if (this.isAllowed(this.posts[next])) {
+          this.activeIndex = next;
+          this.viewerVariantKey = this.getInitialViewerVariantKey(this.posts[next]);
+          this.renderLightbox();
+          return;
+        }
+        next += delta;
+      }
+    }
+
+    renderLightbox() {
+      const post = this.posts[this.activeIndex];
+      if (!post) return;
+      if (!this.isDanbooru) getPostArtistTags(post);
+      this.zoomScale = 1;
+      this.panX = 0;
+      this.panY = 0;
+      this.applyLightboxTransform();
+
+      if (this._viewerDwellTimer) {
+        clearTimeout(this._viewerDwellTimer);
+        this._viewerDwellTimer = null;
+      }
+
+      const loadToken = ++this._viewerLoadToken;
+      this.stageImg.alt = `Post ${post.id}`;
+      const ratingDisplay = this.getRatingDisplay(post);
+      const variantData = this.getPostVariants(post);
+      const currentVariant = variantData.find((v) => v.key === this.viewerVariantKey && v.url)
+        || variantData.find((v) => v.url)
+        || variantData[0];
+
+      this.dockMeta.innerHTML = `
+        <div class="yd-lightbox-info-line">
+          <span>ID：<strong>${post.id}</strong></span>
+          <span>${ratingDisplay.label}</span>
+          <span class="yd-lightbox-current-spec" data-role="current-viewing">查看[${formatSizeSpec(currentVariant.label, currentVariant.width, currentVariant.height, currentVariant.size)}]中…</span>
+          <div class="yd-lightbox-variants" data-role="viewer-variants">
+            <span data-variant="original">${formatSizeSpec('原图', variantData[0]?.width, variantData[0]?.height, variantData[0]?.size)}</span>
+            <span data-variant="jpeg">${formatSizeSpec('JPEG', variantData[1]?.width, variantData[1]?.height, variantData[1]?.size)}</span>
+            <span data-variant="sample">${formatSizeSpec('样图', variantData[2]?.width, variantData[2]?.height, variantData[2]?.size)}</span>
+          </div>
+        </div>`;
+
+      const variantBox = this.dockMeta.querySelector('[data-role="viewer-variants"]');
+      const currentSpecEl = this.dockMeta.querySelector('[data-role="current-viewing"]');
+      const isCurrentViewer = () => loadToken === this._viewerLoadToken && this.activeIndex === this.posts.indexOf(post);
+
+      const syncViewerSpecText = () => {
+        if (!isCurrentViewer() || !currentSpecEl) return;
+        const activeVar = variantData.find((v) => v.key === this.viewerVariantKey && v.url) || currentVariant;
+        const w = activeVar.loadedWidth || activeVar.width;
+        const h = activeVar.loadedHeight || activeVar.height;
+        const sz = activeVar.loadedSize || activeVar.size;
+        currentSpecEl.textContent = `查看[${formatSizeSpec(activeVar.label, w, h, sz)}]中…`;
+      };
+
+      const updateVariantInfo = (variant, width, height, size) => {
+        if (!isCurrentViewer()) return;
+        if (width > 0) variant.loadedWidth = width;
+        if (height > 0) variant.loadedHeight = height;
+        if (size > 0) variant.loadedSize = size;
+        const node = variantBox.querySelector(`[data-variant="${variant.key}"]`);
+        if (node) {
+          node.textContent = formatSizeSpec(variant.label, variant.loadedWidth || variant.width, variant.loadedHeight || variant.height, variant.loadedSize || variant.size);
+        }
+        if (variant.key === this.viewerVariantKey) {
+          syncViewerSpecText();
+        }
+      };
+
+      variantData.forEach((variant) => {
+        if (!variant.url) return;
+        if (!variant.size) {
+          fetch(variant.url, { method: 'HEAD', credentials: 'same-origin' }).then((response) => {
+            const length = response.ok ? response.headers.get('content-length') : null;
+            if (length) updateVariantInfo(variant, variant.loadedWidth || variant.width, variant.loadedHeight || variant.height, Number(length));
+          }).catch(() => {});
+        }
+      });
+
+      const thumbFallback = this.getThumbUrl(post) || currentVariant.url;
+      const desiredUrl = this.getViewerUrl(post, this.viewerVariantKey);
+      if (thumbFallback) {
+        this.stageImg.src = thumbFallback;
+      }
+
+      if (desiredUrl && desiredUrl !== thumbFallback) {
+        this._viewerDwellTimer = window.setTimeout(() => {
+          this._viewerDwellTimer = null;
+          if (!isCurrentViewer()) return;
+          const loader = new Image();
+          loader.decoding = 'async';
+          loader.onload = () => {
+            if (!isCurrentViewer()) return;
+            this.stageImg.src = desiredUrl;
+            updateVariantInfo(currentVariant, loader.naturalWidth, loader.naturalHeight, currentVariant.size);
+          };
+          loader.src = desiredUrl;
+        }, 250);
+      } else if (desiredUrl) {
+        this.stageImg.src = desiredUrl;
+      }
+
+      this.dockActions.innerHTML = '';
+      this.dockActions.className = 'yd-dock-group';
+
+      const actionBar = document.createElement('div');
+      actionBar.className = `yd-action-bar ${this.isDanbooru ? 'yd-site-danbooru' : 'yd-site-yande'}`;
+      this.dockActions.appendChild(actionBar);
+      const icons = {
+        download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>',
+        link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+        share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5"/><path d="M5 13v7h14v-7"/></svg>',
+        heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg>',
+        close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>'
+      };
+      const addSegment = (label, icon, className, onClick) => {
+        if (!onClick) return null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `yd-action-segment ${className}`;
+        btn.innerHTML = `${icons[icon]}<span>${label}</span>`;
+        btn.addEventListener('click', onClick);
+        actionBar.appendChild(btn);
+        return btn;
+      };
+      const addDownload = (label, className, url, size, downloadFn) => {
+        if (!url) return;
+        const btn = addSegment(label, 'download', `download ${className}`, () => downloadFn(btn));
+        if (btn && size) btn.title = `${label} · ${formatBytes(size)}`;
+      };
+      if (this.isDanbooru) {
+        addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'original'));
+        addDownload('JPEG', 'yd-action-jpeg', post.large_file_url || post.file_url, post.large_file_size || post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
+        addDownload('样图', 'yd-action-sample', post.preview_file_url, post.preview_file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
+        addSegment('本站', 'link', 'yd-action-site', () => window.open(`/posts/${post.id}`, '_blank', 'noopener,noreferrer'));
+        const sourceUrl = resolveSourceUrl(post.source);
+        if (sourceUrl) addSegment('来源', 'share', 'yd-action-source', () => window.open(sourceUrl, '_blank', 'noopener,noreferrer'));
+      } else {
+        addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDownloadButton(btn, post.file_url, post));
+        addDownload('JPEG', 'yd-action-jpeg', post.jpeg_url, post.jpeg_file_size, (btn) => runDownloadButton(btn, post.jpeg_url, post));
+        addDownload('样图', 'yd-action-sample', post.sample_url, post.sample_file_size, (btn) => runDownloadButton(btn, post.sample_url, post));
+        addSegment('本站', 'link', 'yd-action-site', () => window.open(`/post/show/${post.id}`, '_blank', 'noopener,noreferrer'));
+        const sourceUrl = resolveSourceUrl(post.source);
+        if (sourceUrl) addSegment('来源', 'share', 'yd-action-source', () => window.open(sourceUrl, '_blank', 'noopener,noreferrer'));
+        addSegment(post._fav ? '已收藏' : '收藏', 'heart', 'yd-action-fav', async (event) => {
+          const favBtn = event.currentTarget;
+          if (post._fav) return;
+          const token = getCsrfToken();
+          try {
+            const resp = await fetch(`${location.origin}/post/vote.json`, {
+              method: 'POST', credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', ...(token ? { 'x-csrf-token': token } : {}) },
+              body: new URLSearchParams({ id: String(post.id), score: '3' }).toString(),
+            });
+            const data = await resp.json();
+            if (data && data.success === true) {
+              post._fav = true;
+              favBtn.querySelector('span').textContent = '已收藏';
+              favBtn.classList.add('is-active');
+            }
+          } catch (err) { console.warn('[Yande.re & Danbooru Plus Max] 收藏失败:', err); }
+        });
+      }
+      addSegment('离开', 'close', 'yd-action-close', () => this.closeLightbox());
+    }
+
+    zoomLightbox(delta, clientX, clientY) {
+      if (!this.stageImg || !this.stageEl) return;
+      const oldScale = this.zoomScale || 1;
+      const nextScale = Math.max(0.2, Math.min(5, oldScale + delta));
+      if (nextScale === oldScale) return;
+
+      const rect = this.stageEl.getBoundingClientRect();
+      const anchorX = (Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2) - (rect.left + rect.width / 2);
+      const anchorY = (Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2) - (rect.top + rect.height / 2);
+      const ratio = nextScale / oldScale;
+      this.panX = anchorX - (anchorX - this.panX) * ratio;
+      this.panY = anchorY - (anchorY - this.panY) * ratio;
+      this.zoomScale = nextScale;
+      this.applyLightboxTransform();
+    }
+
+    applyLightboxTransform() {
+      if (!this.stageImg) return;
+      this.stageImg.style.transformOrigin = 'center center';
+      this.stageImg.style.transform = `translate(${this.panX || 0}px, ${this.panY || 0}px) scale(${this.zoomScale || 1})`;
+    }
+  }
+
+  const TAG_MAP = {
+    "4koma": "四格漫画",
+    "5-toubun_no_hanayome": "五等分的新娘",
+    "anal": "肛交",
+    "angel": "天使",
+    "angel_beats!": "Angel Beats!",
+    "animal_ears": "兽耳",
+    "anthropomorphization": "拟人化",
+    "anus": "肛门露出",
+    "areola": "乳晕",
+    "arknights": "明日方舟",
+    "armor": "盔甲/装甲",
+    "artist_revision": "画师修改",
+    "ass": "臀部",
+    "ass_grab": "持股/捏臀",
+    "atelier": "炼金工房系列",
+    "autographed": "亲笔签名",
+    "azur_lane": "碧蓝航线",
+    "bakemonogatari": "化物语",
+    "bandages": "绷带",
+    "bandaid": "创可贴/绷带",
+    "bang_dream!": "BanG Dream!",
+    "baseball": "棒球",
+    "basketball": "篮球",
+    "bathing": "沐浴",
+    "benghuai_xueyuan": "崩坏学园",
+    "bike_shorts": "自行车短裤",
+    "bikini": "比基尼",
+    "bikini_armor": "比基尼装甲/轻薄盔甲",
+    "bikini_top": "比基尼乳罩",
+    "black_rock_shooter": "黑岩射手",
+    "blood": "血腥",
+    "bloomers": "灯笼裤/宽松短裤",
+    "blue_archive": "碧蓝档案",
+    "bodysuit": "紧身衣裤",
+    "boku_wa_tomodachi_ga_sukunai": "我的朋友很少",
+    "bondage": "束缚",
+    "bottomless": "下身露出",
+    "bra": "乳罩",
+    "breast_grab": "握乳",
+    "breast_hold": "托乳",
+    "breasts": "乳",
+    "bukkake": "颜射",
+    "bunny_ears": "兔耳",
+    "bunny_girl": "兔女郎",
+    "buruma": "运动短裤",
+    "business_suit": "西装/职业服",
+    "calendar": "日历",
+    "cameltoe": "阴户凸显",
+    "card": "卡牌",
+    "card_captor_sakura": "魔卡少女樱",
+    "censored": "有码",
+    "cg": "CG/计算机动画",
+    "chainsaw": "电锯",
+    "character_design": "角色设计",
+    "cheerleader": "啦啦队队员",
+    "chibi": "Q版",
+    "chinadress": "旗袍",
+    "choujigen_game_neptune": "超次元游戏海王星",
+    "christmas": "圣诞",
+    "cleavage": "乳沟",
+    "code_geass": "反叛的鲁路修",
+    "condom": "避孕套",
+    "corset": "(束腰)紧身内衣",
+    "cosplay": "角色扮演",
+    "cream": "奶油",
+    "cropped": "裁剪图",
+    "crossdress": "变装",
+    "crossover": "作品联动/混合同人",
+    "cum": "精液",
+    "cunnilingus": "品玉/舔阴",
+    "dakimakura": "抱枕",
+    "darling_in_the_franxx": "DARLING in the FRANXX",
+    "date_a_live": "约会大作战",
+    "detexted": "去字图片",
+    "devil": "魔鬼/恶魔",
+    "digital_version": "数字版",
+    "dildo": "假阳具",
+    "disc_cover": "光盘封面",
+    "dress": "连衣裙",
+    "dress_shirt": "衬衫",
+    "duplicate": "重复图片",
+    "elf": "精灵",
+    "endcard": "片尾插图",
+    "erect_nipples": "乳尖",
+    "expression": "角色展示/立绘",
+    "extreme_content": "极端",
+    "eyepatch": "眼罩",
+    "fairy": "精灵/小精灵",
+    "fate/kaleid_liner_prisma_illya": "Fate/kaleid liner 魔法少女☆伊莉雅",
+    "feet": "足",
+    "fellatio": "口交",
+    "final_fantasy": "最终幻想",
+    "final_fantasy_vii": "最终幻想 VII",
+    "final_fantasy_xiv": "最终幻想 14",
+    "fingering": "指交",
+    "fire_emblem": "火焰纹章",
+    "fire_emblem_heroes": "火焰之纹章：英雄云集",
+    "fire_emblem_kakusei": "火焰之纹章：觉醒",
+    "fire_emblem_three_houses": "火焰之纹章：风花雪月",
+    "fishnets": "鱼网袜",
+    "fixed": "修改",
+    "footjob": "足交",
+    "fundoshi": "褌/兜裆布",
+    "futanari": "扶她",
+    "game_cg": "游戏CG",
+    "gangbang": "乱交",
+    "garter": "袜带",
+    "garter_belt": "吊袜腰带",
+    "genderswap": "性转",
+    "genshin_impact": "原神",
+    "girls_frontline": "少女前线",
+    "girls_und_panzer": "少女与战车",
+    "gochuumon_wa_usagi_desu_ka?": "请问您今天要来点兔子吗？",
+    "gothic_lolita": "哥特式洛丽塔",
+    "granblue_fantasy": "碧蓝幻想",
+    "guitar": "吉他",
+    "gun": "枪炮",
+    "gundam": "高达",
+    "guro": "猎奇",
+    "halloween": "万圣节前夜",
+    "handjob": "打手枪",
+    "headphones": "耳机",
+    "heels": "高跟鞋",
+    "heterochromia": "虹膜异色",
+    "hibike!_euphonium": "吹响吧！上低音号",
+    "highschool_dxd": "恶魔高校D×D",
+    "honkai_impact": "崩坏 3",
+    "horns": "角",
+    "index_page": "索引页面",
+    "infinite_stratos": "IS/无限斯特拉托斯",
+    "inumimi": "犬耳",
+    "japanese_clothes": "日式服装",
+    "k-on!": "轻音少女",
+    "kaguya-sama_wa_kokurasetai_~tensai-tachi_no_renai_zunousen~": "辉夜大小姐想让我告白～天才们的恋爱头脑战～",
+    "kantai_collection": "舰队 Collection",
+    "kemono_friends": "兽娘动物园",
+    "kimetsu_no_yaiba": "鬼灭之刃",
+    "kimono": "和服",
+    "kitsune": "狐狸",
+    "kobayashi-san_chi_no_maid_dragon": "小林家的龙女仆",
+    "kono_subarashii_sekai_ni_shukufuku_wo!": "为美好的世界献上祝福！",
+    "lactation": "泌乳",
+    "landscape": "风景画",
+    "league_of_legends": "英雄联盟",
+    "leotard": "紧身连衣裤",
+    "line_art": "线条画",
+    "lingerie": "贴身内衣",
+    "little_busters!": "Little Busters!",
+    "loli": "萝莉",
+    "lolita_fashion": "洛丽塔",
+    "love_live!_nijigasaki_high_school_idol_club": "Love Live! 虹咲学园学园偶像同好会",
+    "lucky_star": "幸运星",
+    "maebari": "前貼り/遮盖私处",
+    "mahou_shoujo_lyrical_nanoha": "魔法少女奈叶",
+    "mahou_shoujo_lyrical_nanoha_strikers": "魔法少女奈叶 StrikerS",
+    "maid": "女仆",
+    "male": "男性",
+    "masturbation": "自摸/手淫",
+    "mecha": "机甲",
+    "mecha_musume": "机甲娘",
+    "megane": "眼镜",
+    "megaten": "女神转生系列",
+    "mermaid": "美人鱼",
+    "miko": "巫女",
+    "monochrome": "单色",
+    "monster": "怪物",
+    "monster_girl": "怪物女孩",
+    "monster_musume_no_iru_nichijou": "魔物娘的相伴日常",
+    "naked": "裸体",
+    "naked_apron": "裸体围裙",
+    "naked_cape": "裸体披风",
+    "naked_ribbon": "裸体丝带",
+    "neko": "猫",
+    "nekomimi": "猫耳",
+    "neon_genesis_evangelion": "新世纪福音战士",
+    "nier_automata": "尼尔：自动人形",
+    "nijisanji": "彩虹社",
+    "ninja": "忍者",
+    "nipple_slip": "露点",
+    "nipples": "乳头",
+    "no_bra": "无乳罩",
+    "nopan": "无胖次",
+    "nun": "修女",
+    "nurse": "护士",
+    "official_watermark": "官方水印",
+    "onsen": "温泉",
+    "open_shirt": "衬衫敞开",
+    "ore_no_imouto_ga_konnani_kawaii_wake_ga_nai": "我的妹妹哪有这么可爱！",
+    "overalls": "工装连衣裤",
+    "overwatch": "守望先锋",
+    "paizuri": "乳交",
+    "pajama": "睡衣",
+    "panties": "内裤",
+    "pantsu": "胖次",
+    "panty_pull": "胖次脱下",
+    "pantyhose": "吊带袜",
+    "parody": "仿拟/谐拟",
+    "partial_scan": "局部扫描",
+    "pasties": "乳贴",
+    "pee": "尿尿",
+    "penguin": "企鹅",
+    "penis": "阴茎",
+    "photo": "照片/现实背景",
+    "photoshop": "PS 改图",
+    "pirate": "海盗",
+    "pointy_ears": "尖耳朵",
+    "pokemon": "精灵宝可梦",
+    "possible_duplicate": "可能重复",
+    "pregnant": "孕妇",
+    "pretty_cure": "光之美少女",
+    "princess_connect": "公主连结",
+    "princess_connect!_re:dive": "公主连结 Re:Dive",
+    "profile_page": "角色资料页",
+    "pubic_hair": "阴毛",
+    "puella_magi_madoka_magica": "魔法少女小圆",
+    "pussy": "阴户",
+    "pussy_juice": "妹汁",
+    "queen's_blade": "女王之刃",
+    "raw_scan": "扫描原图",
+    "re_zero_kara_hajimeru_isekai_seikatsu": "Re:从零开始的异世界生活",
+    "robe": "长袍/礼服/睡袍",
+    "saenai_heroine_no_sodatekata": "路人女主的养成方法",
+    "sailor_moon": "美少女战士",
+    "sake": "日本清酒",
+    "sample": "样品图",
+    "sarashi": "晒し/缠胸布",
+    "school_swimsuit": "学校泳衣",
+    "see_through": "透视",
+    "seifuku": "制服",
+    "selfie": "自拍",
+    "senran_kagura": "闪乱神乐",
+    "sex": "性交",
+    "sheets": "床单",
+    "shimapan": "条纹胖次",
+    "shirt_lift": "衬衫掀起",
+    "shota": "正太",
+    "silhouette": "剪影/暗色轮廓/体形",
+    "sketch": "素描",
+    "skirt_lift": "裙摆掀起",
+    "sling_bikini": "吊带比基尼",
+    "smoking": "吸烟",
+    "soccer": "足球",
+    "sono_bisque_doll_wa_koi_wo_suru": "更衣人偶坠入爱河",
+    "spy_x_family": "间谍过家家",
+    "ssss.gridman": "SSSS.古立特",
+    "stick_poster": "海报",
+    "stockings": "长筒袜",
+    "strike_witches": "强袭魔女",
+    "string_panties": "细绳胖次",
+    "summer_dress": "夏装",
+    "suzumiya_haruhi_no_yuuutsu": "凉宫春日的忧郁",
+    "sweater": "毛衣",
+    "swimsuits": "泳衣",
+    "sword": "刀剑",
+    "sword_art_online": "刀剑神域",
+    "symmetrical_docking": "乳乳相接",
+    "tagme": "标签",
+    "tail": "兽尾",
+    "tan_lines": "日晒线",
+    "tattoo": "文身",
+    "tennis": "网球",
+    "tentacles": "触手",
+    "text": "文本",
+    "the_idolm@ster": "偶像大师",
+    "the_idolm@ster_cinderella_girls": "偶像大师灰姑娘女孩",
+    "the_idolm@ster_million_live!": "偶像大师百万现场",
+    "the_idolm@ster_shiny_colors": "偶像大师闪耀色彩",
+    "thighhighs": "过膝袜",
+    "thong": "丁字裤",
+    "to_aru_kagaku_no_railgun": "某科学的超电磁炮",
+    "to_aru_majutsu_no_index": "魔法禁书目录",
+    "to_heart_(series)": "To Heart 系列",
+    "to_heart_2": "To Heart 2",
+    "to_love_ru": "出包王女",
+    "to_love_ru_darkness": "出包王女 Darkness",
+    "topless": "上身露出",
+    "torn_clothes": "破衣",
+    "touhou": "东方",
+    "towel": "浴巾",
+    "translated": "文字已翻译(英文)",
+    "transparent_png": "背景透明",
+    "trap": "伪娘",
+    "tribadism": "磨豆腐/交叉体位",
+    "tutorial": "教程",
+    "uma_musume_pretty_derby": "赛马娘",
+    "umbrella": "伞",
+    "uncensored": "无码",
+    "underboob": "南半球",
+    "underwear": "内衣",
+    "undressing": "脱衣",
+    "uniform": "制服",
+    "valentine": "情人节",
+    "vibrator": "跳蛋",
+    "wa_maid": "和风女仆",
+    "waitress": "女侍",
+    "wallpaper": "壁纸",
+    "wardrobe_malfunction": "走光",
+    "weapon": "武器",
+    "wedding_dress": "婚纱",
+    "wet": "湿身",
+    "wet_clothes": "湿衣",
+    "wings": "翅膀",
+    "witch": "女巫",
+    "xenoblade": "异度神剑",
+    "xenoblade_chronicles_2": "异度神剑 2",
+    "yahari_ore_no_seishun_lovecome_wa_machigatteiru.": "我的青春恋爱喜剧果然有问题",
+    "yaoi": "蔷薇/男同",
+    "yukata": "浴衣",
+    "yuri": "百合",
+    "zhanjianshaonv": "战舰少女"
+  };
+
+  const MENU_MAP = {
+    "My Account": "账户",
+    "Posts": "作品",
+    "Comments": "评论",
+    "Notes": "笔记",
+    "Artists": "画师",
+    "Tags": "标签",
+    "Forum": "论坛",
+    "Help": "帮助",
+    "More »": "更多>>",
+    "New Mail": "新消息",
+    "My Profile": "我的资料",
+    "My Mail": "我的消息",
+    "My Favorites": "我的收藏",
+    "Settings": "设置",
+    "Change Password": "修改密码",
+    "Logout": "退出登录",
+    "View Posts": "浏览作品",
+    "Search Posts": "搜索作品",
+    "Upload": "上传",
+    "Random": "随机浏览",
+    "Popular": "热门",
+    "Image Search": "搜索图片",
+    "History": "历史",
+    "View Comments": "浏览评论",
+    "Search Comments": "搜索评论",
+    "View Notes": "浏览笔记",
+    "Search Notes": "搜索笔记",
+    "View Artists": "浏览画师",
+    "Search Artists": "搜索画师",
+    "Create": "创建",
+    "View Tags": "浏览标签",
+    "Search Tags": "搜索标签",
+    "Aliases": "别名",
+    "Implications": "含义",
+    "View Pools": "浏览 Pools",
+    "Search Pools": "搜索 Pools",
+    "Create New Pool": "创建 Pool",
+    "View Wiki Index": "浏览 Wiki 主页",
+    "Search Wiki": "搜索 Wiki",
+    "Create New Page": "创建新页面",
+    "Mark All Read": "全部标记已读"
+  };
+
+  const FOOTER_MAP = {
+    "List": "首页",
+    "Browse": "翻阅",
+    "Upload": "上传",
+    "Random": "随机",
+    "Popular": "热门",
+    "Image Search": "寻图",
+    "History": "历史",
+    "Help": "帮助"
+  };
+
+  const initSimilarSearchAllServices = () => {
+    if (!/^\/post\/similar\/?$/.test(location.pathname)) return;
+
+    const currentUrl = new URL(location.href);
+    if (currentUrl.searchParams.get('services') === 'all') return;
+
+    const allServicesLink = Array.from(document.querySelectorAll('a[href]')).find((link) => {
+      const href = link.getAttribute('href') || '';
+      const text = (link.textContent || '').trim();
+      return /(?:[?&])services=all(?:&|$)/.test(href) || /开启所有服务|enable all services/i.test(text);
+    });
+
+    let targetUrl = null;
+    if (allServicesLink) {
+      try {
+        const candidate = new URL(allServicesLink.href, location.origin);
+        if (candidate.origin === location.origin && candidate.pathname.replace(/\/$/, '') === '/post/similar') {
+          targetUrl = candidate;
+        }
+      } catch (_) {}
+    }
+
+    if (!targetUrl && currentUrl.searchParams.has('search_id')) {
+      targetUrl = new URL(currentUrl.href);
+      targetUrl.searchParams.set('services', 'all');
+    }
+
+    if (targetUrl && targetUrl.href !== currentUrl.href) {
+      location.replace(targetUrl.href);
+    }
+  };
+
+  const initPostPageDownloads = () => {
+    const match = location.pathname.match(/^\/post\/show\/(\d+)/);
+    if (!match || document.getElementById('yd-post-downloads')) return;
+    const postId = Number(match[1]);
+
+    const toolbar = document.createElement('section');
+    toolbar.id = 'yd-post-downloads';
+    toolbar.className = 'yd-post-downloads';
+    toolbar.innerHTML = '<strong>增强下载</strong><span class="yd-post-download-status">正在读取图片信息…</span>';
+
+    const anchor = document.querySelector('#post-commands') || document.querySelector('#post-view .sidebar') || document.querySelector('#post-view');
+    if (anchor) anchor.insertAdjacentElement('afterend', toolbar);
+    else document.body.insertBefore(toolbar, document.body.firstChild);
+
+    const status = toolbar.querySelector('.yd-post-download-status');
+    const renderButtons = (post) => {
+      toolbar.querySelectorAll('button').forEach((button) => button.remove());
+      const addButton = (label, url, primary = false) => {
+        if (!url) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        if (primary) button.classList.add('yd-btn-accent');
+        button.addEventListener('click', () => runDownloadButton(button, url, post));
+        toolbar.insertBefore(button, status);
+      };
+
+      addButton(`下载样图 ${post.sample_width || 0}×${post.sample_height || 0} [${formatBytes(post.sample_file_size)}]`, post.sample_url);
+      if (post.jpeg_url && Number(post.jpeg_file_size) !== 0) {
+        addButton(`下载 JPEG ${post.jpeg_width || 0}×${post.jpeg_height || 0} [${formatBytes(post.jpeg_file_size)}]`, post.jpeg_url);
+      }
+      addButton(`下载原图 ${post.width || 0}×${post.height || 0} [${formatBytes(post.file_size)}] ${String(post.file_ext || '').toUpperCase()}`, post.file_url, true);
+
+      const highresLink = document.querySelector('#highres');
+      if (highresLink && !highresLink.dataset.ydDownloadBound) {
+        highresLink.dataset.ydDownloadBound = '1';
+        highresLink.addEventListener('click', (event) => {
+          if (!post.file_url) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          runDownloadButton(highresLink, post.file_url, post);
+        }, true);
+      }
+
+      status.textContent = `已读取 ID ${post.id} · ${post.width || 0}×${post.height || 0} · 文件名将使用画师 @ 与标签 # 格式`;
+    };
+
+    fetch(`/post.json?api_version=2&tags=id:${postId}&include_tags=1`, { credentials: 'same-origin' })
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((data) => {
+        const post = Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || null);
+        if (!post) throw new Error('API 未返回图片数据');
+        const domArtists = getDomArtistTags();
+        const tagTypes = data?.tags && typeof data.tags === 'object' && !Array.isArray(data.tags) ? data.tags : {};
+        const apiArtists = Object.entries(tagTypes)
+          .filter(([, type]) => String(type).toLowerCase() === 'artist')
+          .map(([tag]) => tag);
+        post.tag_string_artist = (domArtists.length ? domArtists : apiArtists).join(' ');
+        if (post.tag_string_artist) artistTagCache.set(postId, Promise.resolve(post.tag_string_artist.split(/\s+/)));
+        renderButtons(post);
+      })
+      .catch((error) => {
+        console.warn('[Yande.re 中文增强] 详情页下载信息读取失败：', error);
+        status.textContent = '图片信息读取失败，请刷新页面重试';
+      });
+  };
+
+  const danbooruPostCache = new Map();
+
+  const getDanbooruPostId = (node) => {
+    if (!node) return 0;
+    const direct = Number(node.dataset?.id || node.getAttribute?.('data-id'));
+    if (direct > 0) return direct;
+    const idMatch = String(node.id || '').match(/(?:post[_-])?(\d{4,})/);
+    if (idMatch) return Number(idMatch[1]);
+    const link = node.matches?.('a[href*="/posts/"]')
+      ? node
+      : node.querySelector?.('a[href*="/posts/"]');
+    const hrefMatch = (link?.getAttribute('href') || '').match(/\/posts\/(\d+)/);
+    return hrefMatch ? Number(hrefMatch[1]) : 0;
+  };
+
+  const fetchDanbooruPost = (id) => {
+    if (!id) return Promise.reject(new Error('无法识别作品 ID'));
+    if (danbooruPostCache.has(id)) return danbooruPostCache.get(id);
+    const request = fetch(`/posts/${id}.json`, { credentials: 'same-origin' }).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    }).then((post) => {
+      if (!post || Number(post.id) !== Number(id)) throw new Error('Danbooru API 未返回作品数据');
+      return post;
+    }).catch((error) => {
+      danbooruPostCache.delete(id);
+      throw error;
+    });
+    danbooruPostCache.set(id, request);
+    return request;
+  };
+
+  const buildDanbooruDownloadName = (post) => {
+    const artists = String(post.tag_string_artist || '').trim().split(/\s+/).filter(Boolean);
+    const rawTags = String(post.tag_string || [
+      post.tag_string_general, post.tag_string_copyright,
+      post.tag_string_character, post.tag_string_meta,
+    ].filter(Boolean).join(' ')).trim().split(/\s+/).filter(Boolean);
+    const artistSet = new Set(artists);
+    const tags = [...new Set(rawTags)].filter((tag) => !artistSet.has(tag));
+    const artistPart = artists.length ? `@${artists.join('_')}` : '';
+    const tagPart = tags.map((tag) => `#${tag}`).join(' ');
+    return cleanFilenamePart(`danbooru.donmai.us ${post.id}${artistPart}${tagPart ? ` ${tagPart}` : ''}`);
+  };
+
+  const runDanbooruDownloadButton = async (button, postId, size) => {
+    if (!button || button.disabled || button.dataset.ydDownloading === '1') return;
+    button.dataset.ydDownloading = '1';
+    const originalHTML = button.dataset.originalHTML || button.innerHTML;
+    button.dataset.originalHTML = originalHTML;
+    button.disabled = true;
+    button.classList.add('yd-download-busy');
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = '准备下载…';
+    try {
+      const post = await fetchDanbooruPost(postId);
+      const url = size === 'large' ? (post.large_file_url || post.file_url) : post.file_url;
+      if (!url) throw new Error('当前作品没有可用的下载地址');
+      const result = await triggerDownload(url, buildDanbooruDownloadName(post));
+      button.classList.remove('yd-download-busy');
+      button.classList.add('yd-download-done');
+      button.textContent = result?.completed ? '下载完成' : '已交给浏览器';
+      button.title = result?.filename || '';
+    } catch (error) {
+      console.warn('[Danbooru 增强下载] 下载失败：', error);
+      button.classList.remove('yd-download-busy');
+      button.classList.add('yd-download-error');
+      button.textContent = '下载失败，重试';
+      button.title = error?.message || '下载失败';
+    } finally {
+      button.removeAttribute('aria-busy');
+      window.setTimeout(() => {
+        button.disabled = false;
+        delete button.dataset.ydDownloading;
+        button.classList.remove('yd-download-done', 'yd-download-error', 'yd-download-busy');
+        button.innerHTML = originalHTML;
+      }, 1800);
+    }
+  };
+
+  const makeDanbooruButton = (label, id, size, primary = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = primary ? 'yd-btn-accent' : '';
+    button.textContent = label;
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      runDanbooruDownloadButton(button, id, size);
+    });
+    return button;
+  };
+
+  const injectDanbooruCardTools = (card, id) => {
+    if (!card || !id || card.querySelector(':scope > .yd-db-card-tools')) return;
+    card.classList.add('yd-db-card');
+    const tools = document.createElement('div');
+    tools.className = 'yd-db-card-tools';
+    tools.append(
+      makeDanbooruButton('大图', id, 'large'),
+      makeDanbooruButton('原图', id, 'original', true),
+    );
+    card.appendChild(tools);
+  };
+
+  const scanDanbooruCards = () => {
+    const candidates = new Set(document.querySelectorAll(
+      'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li'
+    ));
+    document.querySelectorAll('a[href*="/posts/"]').forEach((link) => {
+      const id = getDanbooruPostId(link);
+      if (!id) return;
+      const card = link.closest('article.post-preview, .post-preview, .iqdb-result, li, article') || link.parentElement;
+      if (card) candidates.add(card);
+    });
+    for (const candidate of candidates) {
+      const id = getDanbooruPostId(candidate);
+      if (!id || candidate.matches('a')) continue;
+      injectDanbooruCardTools(candidate, id);
+    }
+  };
+
+  const initDanbooruDetailDownloads = () => {
+    const match = location.pathname.match(/^\/posts\/(\d+)/);
+    if (!match || document.getElementById('yd-db-post-downloads')) return;
+    const id = Number(match[1]);
+    const toolbar = document.createElement('section');
+    toolbar.id = 'yd-db-post-downloads';
+    toolbar.className = 'yd-post-downloads yd-db-detail-downloads';
+    toolbar.innerHTML = '<strong>增强下载</strong><span class="yd-post-download-status">按钮会直接读取作品文件信息</span>';
+    const anchor = document.querySelector('#post-information') ||
+      document.querySelector('#post-container') ||
+      document.querySelector('#post-view') ||
+      document.querySelector('main') || document.body;
+    anchor.insertAdjacentElement(anchor === document.body ? 'afterbegin' : 'afterend', toolbar);
+    toolbar.insertBefore(makeDanbooruButton('下载大图', id, 'large'), toolbar.querySelector('.yd-post-download-status'));
+    toolbar.insertBefore(makeDanbooruButton('下载原图', id, 'original', true), toolbar.querySelector('.yd-post-download-status'));
+  };
+
+  const initDanbooruPreviewSettings = () => {
+    if (document.getElementById('yd-db-preview-settings')) return;
+    const button = document.createElement('button');
+    button.id = 'yd-db-preview-settings'; button.type = 'button';
+    button.innerHTML = '<span class="yd-settings-site-icon yd-site-danbooru">D</span> 预览设置';
+    document.body.appendChild(button);
+    const panel = document.createElement('div');
+    panel.id = 'yd-db-preview-settings-panel';
+    panel.innerHTML = '<section role="dialog" aria-modal="true" aria-label="Danbooru 预览设置">' +
+      '<header><strong><span class="yd-settings-site-icon yd-site-danbooru">D</span> Danbooru · 预览设置</strong><button type="button" data-close aria-label="关闭">×</button></header>' +
+      '<div class="yd-db-preview-setting-row"><label for="yd-db-preview-zoom">预览浮窗窗口倍数（基准 380×460）</label><output>1.0×</output></div>' +
+      '<input id="yd-db-preview-zoom" type="range" min="1" max="4" step="0.25">' +
+      '<p>拖动滑块调整悬停预览外框窗口倍数（1× 为 380×460），加载大图时窗口外框尺寸保持恒定。</p>' +
+      '<footer><button type="button" data-reset>恢复默认</button><button type="button" data-close>完成</button></footer></section>';
+    document.body.appendChild(panel);
+    const range = panel.querySelector('input'), output = panel.querySelector('output');
+    const sync = (value) => {
+      const safe = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
+      writeJson(STORAGE_KEYS.previewZoom, safe); range.value = String(safe);
+      output.textContent = safe.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '×';
+    };
+    sync(readJson(STORAGE_KEYS.previewZoom, 1));
+    button.addEventListener('click', () => panel.classList.add('is-open'));
+    panel.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', () => panel.classList.remove('is-open')));
+    panel.addEventListener('click', (event) => { if (event.target === panel) panel.classList.remove('is-open'); });
+    panel.querySelector('[data-reset]').addEventListener('click', () => sync(1));
+    range.addEventListener('input', () => sync(range.value));
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') panel.classList.remove('is-open'); });
+  };
+
+  let danbooruMasonryBrowser = null;
+
+  const initDanbooruEnhancements = () => {
+    injectBaseStyles(true);
+    if (!danbooruMasonryBrowser) danbooruMasonryBrowser = new MasonryBrowser();
+    if (!document.getElementById('yd-db-masonry-launcher')) {
+      const launcher = document.createElement('button');
+      launcher.id = 'yd-db-masonry-launcher';
+      launcher.type = 'button';
+      launcher.textContent = '瀑布流浏览';
+      launcher.addEventListener('click', () => danbooruMasonryBrowser.open());
+      document.body.appendChild(launcher);
+    }
+    if (!document.getElementById('yd-db-style')) {
+      const style = document.createElement('style');
+      style.id = 'yd-db-style';
+      style.textContent = `
+:root { --yd-accent:#5799dc; --yd-accent-hover:#3d83ca; --yd-border:rgba(87,153,220,.30); }
+.yd-db-card-tools, #yd-db-post-downloads { --yd-accent: #5799dc; --yd-border: rgba(87,153,220,.30); --yd-surface: rgba(28,28,32,.94); --yd-text: #f4f4f5; --yd-muted: #a1a1aa; }
+#yd-db-masonry-launcher { position: fixed; right: 22px; bottom: 22px; z-index: 2147482000; min-height: 38px; padding: 0 15px; border: 1px solid rgba(87,153,220,.5); border-radius: 9px; background: rgba(28,28,32,.96); color: #f4f4f5; font: 12px system-ui,sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.28); cursor: pointer; }
+#yd-db-masonry-launcher:hover { border-color: #ee8888; color: #ee8888; }
+.yd-db-masonry-card-tools { position: absolute; z-index: 4; right: 6px; bottom: 6px; display: flex; gap: 5px; opacity: .98; }
+.yd-db-masonry-card-tools button { min-height: 27px; padding: 0 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: rgba(24,24,27,.94); color: #f4f4f5; font: 11px system-ui,sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.yd-db-masonry-card-tools button:hover { border-color: #ee8888; color: #ee8888; }
+.yd-db-masonry-card-tools button.yd-btn-accent { background: #ee8888; color: #18181b; border-color: transparent; font-weight: 700; }
+.yd-db-masonry-card-tools button:disabled { opacity: .6; cursor: wait; }
+.yd-db-card { position: relative !important; }
+.yd-db-card-tools { position: absolute; z-index: 30; right: 6px; bottom: 6px; display: flex; gap: 5px; opacity: .97; }
+.yd-db-card-tools button { min-height: 27px; padding: 0 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: rgba(24,24,27,.94); color: #f4f4f5; font: 11px system-ui,sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.yd-db-card-tools button:hover { border-color: #ee8888; color: #ee8888; }
+.yd-db-card-tools button.yd-btn-accent { background: #ee8888; color: #18181b; border-color: transparent; font-weight: 700; }
+#yd-db-post-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--yd-border); border-radius: 9px; background: var(--yd-surface); color: var(--yd-text); font: 12px system-ui,sans-serif; }
+#yd-db-post-downloads .yd-post-download-status { flex-basis: 100%; color: var(--yd-muted); font-size: 11px; }
+#yd-db-post-downloads button { min-height: 30px; padding: 0 11px; border: 1px solid rgba(255,255,255,.16); border-radius: 7px; background: rgba(255,255,255,.07); color: var(--yd-text); font: inherit; cursor: pointer; }
+#yd-db-post-downloads button:hover { border-color: #ee8888; color: #ee8888; }
+#yd-db-post-downloads button.yd-btn-accent { background: #ee8888; color: #18181b; border-color: transparent; font-weight: 700; }
+#yd-db-post-downloads button:disabled, .yd-db-card-tools button:disabled { opacity: .6; cursor: wait; }
+.yd-download-busy { opacity: .82; cursor: wait !important; }
+.yd-download-busy::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: yd-download-spin .7s linear infinite; }
+@keyframes yd-download-spin { to { transform: rotate(360deg); } }
+.yd-download-done { border-color: #58b889 !important; }
+.yd-download-error { border-color: #d96b6b !important; color: #ff9292 !important; }
+@media (hover: none) { .yd-db-card-tools { right: 4px; bottom: 4px; } .yd-db-card-tools button { min-height: 30px; } }
+
+#yd-db-preview-settings { position:fixed; right:150px; bottom:22px; z-index:2147482000; min-height:38px; padding:0 12px; display:inline-flex; align-items:center; gap:7px; border:1px solid rgba(87,153,220,.5); border-radius:9px; background:rgba(28,28,32,.96); color:#f4f4f5; font:12px system-ui,sans-serif; box-shadow:0 4px 18px rgba(0,0,0,.28); cursor:pointer; }
+#yd-db-preview-settings:hover { border-color:#5799dc; color:#8fc2f2; }
+#yd-db-preview-settings-panel { position:fixed; inset:0; z-index:2147483200; display:none; align-items:center; justify-content:center; padding:18px; background:rgba(0,0,0,.62); backdrop-filter:blur(3px); }
+#yd-db-preview-settings-panel.is-open { display:flex; }
+#yd-db-preview-settings-panel section { width:min(360px,calc(100vw - 36px)); padding:18px; border:1px solid rgba(87,153,220,.34); border-radius:14px; background:#222227; color:#f3f4f6; box-shadow:0 18px 55px rgba(0,0,0,.55); font:12px system-ui,sans-serif; }
+#yd-db-preview-settings-panel header, #yd-db-preview-settings-panel footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+#yd-db-preview-settings-panel header strong { display:flex; align-items:center; gap:8px; font-size:14px; }
+#yd-db-preview-settings-panel header [data-close] { border:0; background:transparent; color:#a1a1aa; font-size:20px; cursor:pointer; }
+#yd-db-preview-settings-panel .yd-settings-site-icon { width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; border-radius:7px; color:#fff; background:#3579c5; font-size:11px; font-weight:800; }
+#yd-db-preview-settings-panel .yd-db-preview-setting-row { display:flex; justify-content:space-between; margin:18px 0 8px; }
+#yd-db-preview-settings-panel output { color:#5799dc; font-weight:700; }
+#yd-db-preview-settings-panel input { width:100%; accent-color:#5799dc; }
+#yd-db-preview-settings-panel p { color:#a1a1aa; line-height:1.6; }
+#yd-db-preview-settings-panel footer { justify-content:flex-end; margin-top:16px; }
+#yd-db-preview-settings-panel footer button { min-height:28px; padding:0 12px; border:1px solid rgba(255,255,255,.14); border-radius:999px; background:#2a2a31; color:#f3f4f6; cursor:pointer; }
+#yd-db-preview-settings-panel footer button:last-child { border:0; background:#5799dc; color:#18181b; font-weight:700; }
+      `;
+      document.head.appendChild(style);
+    }
+    initDanbooruDetailDownloads();
+    scanDanbooruCards();
+    initHoverPreview();
+    initDanbooruPreviewSettings();
+    let scheduled = false;
+    const observer = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        scanDanbooruCards();
+        initDanbooruDetailDownloads();
+      });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  };
+
+  const applyTranslations = () => {
+    document.querySelectorAll('a[href^="/post?tags="]').forEach((a) => {
+      const m = a.getAttribute('href')?.match(/^\/post\?tags=(\S+)$/);
+      if (!m) return;
+      const cn = TAG_MAP[m[1]];
+      if (cn) a.textContent = `[${cn}]${m[1].replace(/_/g, ' ')}`;
+    });
+
+    document.querySelectorAll('#main-menu > ul > li > a, ul.submenu > li > a').forEach((a) => {
+      if (a.getAttribute('href') === '#') return;
+      const cn = MENU_MAP[a.textContent.trim()];
+      if (cn) a.textContent = cn;
+    });
+
+    document.querySelectorAll('.status-notice').forEach((el) => {
+      el.innerHTML = el.innerHTML
+        .replace(/^\s+This image has been resized\. Click on the /, '这张图片已经被压缩，单击侧边栏中的')
+        .replace(/View larger version/, '显示高清图')
+        .replace(/ link in the sidebar for a high-quality version\./, '可以获取更高质量的版本。')
+        .replace(/Hide this message<\/a>\./, '不再提醒</a>')
+        .replace(/This post belongs to a /, '这张图片从属于一个')
+        .replace(/parent post<\/a>\./, '相关父作品</a>。')
+        .replace(/This post has /, '这张图片从属于一个')
+        .replace(/child posts<\/a>\. \(post #/, '作品集</a>。相关子作品：')
+        .replace(/a child post<\/a>\. \(post #/, '作品集</a>。相关子作品：')
+        .replace(/<\/a>, <a /, '</a> | <a ')
+        .replace(/<\/a>\)/, '</a>');
+    });
+
+    const buttons = [
+      ['#highres-show', 'View larger version', '显示高清图'],
+      ['#highres', 'Download larger version', '下载高清图'],
+      ['#png', 'Download PNG', '下载 PNG 图'],
+      ['li#add-to-favs > a', 'Add to favorites', '添加收藏'],
+      ['li#set-avatar > a', 'Set avatar', '设置头像'],
+      ['h4 > a.js-posts-show-edit-tab', 'Edit', '编辑'],
+      ['h4 > a.js-posts-show-comments-tab', 'Respond', '评论'],
+      ['.pagination > .previous_page', '← Previous', '上一页'],
+      ['.pagination > .next_page', 'Next →', '下一页'],
+    ];
+    buttons.forEach(([sel, en, cn]) => {
+      const el = document.querySelector(sel);
+      if (el) el.textContent = el.textContent.replace(en, cn);
+    });
+
+    document.querySelectorAll('#subnavbar > li > a').forEach((a) => {
+      const cn = FOOTER_MAP[a.textContent.trim()];
+      if (cn) a.textContent = cn;
+    });
+  };
+
+  const start = () => {
+    if (location.hostname === 'danbooru.donmai.us') {
+      initDanbooruEnhancements();
+      return;
+    }
+    const browser = new MasonryBrowser();
+    injectBaseStyles();
+    bindClassicHotkeys(() => browser.isOpen);
+    initClassicToolbar(() => browser.open());
+    initHoverPreview();
+    initPostPageDownloads();
+    initSimilarSearchAllServices();
+    applyTranslations();
+
+    if (!document.cookie.includes('locale=zh_CN')) {
+      document.cookie = 'locale=zh_CN; path=/';
+      location.reload();
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+})();
