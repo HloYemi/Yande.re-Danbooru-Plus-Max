@@ -259,6 +259,7 @@
 body {
   font-size: 12px;
   padding: 0 0.5rem;
+  overflow-x: clip;
 }
 body::-webkit-scrollbar {
   display: none;
@@ -304,9 +305,9 @@ li.tag-type-copyright a[href^="/post"]:not(.no-browser-link)::before { content: 
 li.tag-type-character a[href^="/post"]:not(.no-browser-link)::before { content: "[角色]"; }
 li.tag-type-circle a[href^="/post"]:not(.no-browser-link)::before { content: "[公司]"; }
 
-#post-list { display: flex; flex-direction: row; }
-#post-list > .sidebar { width: auto; max-width: 200px; flex: 0 0 auto; }
-#post-list > .content { width: auto; flex: 1 1 auto; }
+#post-list { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; width: 100%; }
+#post-list > .sidebar { width: 210px; min-width: 190px; max-width: 220px; flex: 0 0 210px; position: relative; z-index: 2; box-sizing: border-box; }
+#post-list > .content { width: auto; min-width: 0; flex: 1 1 auto; }
 #post-list > div.lsidebar,
 #content > div:nth-child(2) > div.sidebar { display: none; }
 
@@ -615,6 +616,7 @@ div#paginator > div.pagination { line-height: 2rem; }
   align-items: center;
   gap: 10px;
   max-width: min(1140px, 96vw);
+  height: min(88vh, 860px);
   max-height: 94vh;
   padding: 12px;
   border-radius: 12px;
@@ -626,7 +628,9 @@ div#paginator > div.pagination { line-height: 2rem; }
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 1 1 auto;
   width: 100%;
+  min-height: min(420px, 52vh);
   max-height: 76vh;
   overflow: hidden;
   border-radius: 8px;
@@ -637,7 +641,7 @@ div#paginator > div.pagination { line-height: 2rem; }
 .yd-stage.is-dragging { cursor: grabbing; }
 .yd-stage img {
   max-width: 100%;
-  max-height: 76vh;
+  max-height: 100%;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -746,81 +750,41 @@ div#paginator > div.pagination { line-height: 2rem; }
 .yd-rating-mid { color:#e0ad58; background:rgba(224,173,88,.10); }
 .yd-rating-adult { color:#e07878; background:rgba(224,120,120,.10); }
 
-/* 悬停预览：基准外框 380x460 乘以设定倍数，加载大图时窗口外框尺寸恒定 */
+/* 悬停预览：无边框、铺满、跟随鼠标、不可进入、无操作栏 */
 #yd-hover-preview {
   --yd-box-scale: 1;
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 2147483100;
   display: none;
-  flex-direction: column;
-  pointer-events: auto;
-  padding: 6px;
-  border-radius: 10px;
-  background: rgba(20, 20, 24, 0.96);
-  border: 1px solid var(--yd-border);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
-  width: min(calc(380px * var(--yd-box-scale)), calc(100vw - 24px));
-  height: min(calc(460px * var(--yd-box-scale)), calc(100vh - 24px));
+  pointer-events: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  width: min(calc(380px * var(--yd-box-scale)), calc(100vw - 16px));
+  height: min(calc(460px * var(--yd-box-scale)), calc(100vh - 16px));
   box-sizing: border-box;
   overflow: hidden;
+  will-change: transform;
 }
-#yd-hover-preview.is-visible { display: flex; }
-.yd-hover-stage {
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: 6px;
-  background: #111114;
-}
+#yd-hover-preview.is-visible { display: block; }
 #yd-hover-preview img {
   display: block;
   width: 100%;
   height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: 6px;
+  max-width: none;
+  max-height: none;
+  object-fit: cover;
+  border: 0;
+  border-radius: 0;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
 }
-.yd-hover-tools {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 6px 0 2px;
-}
-.yd-hover-tools button {
-  min-width: 28px;
-  height: 25px;
-  padding: 0 8px;
-  border: 1px solid rgba(255,255,255,.13);
-  border-radius: 6px;
-  background: rgba(255,255,255,.07);
-  color: #f4f4f5;
-  font: 12px system-ui, sans-serif;
-  cursor: pointer;
-  transition: background .15s ease, border-color .15s ease, color .15s ease;
-}
-.yd-hover-tools button:hover {
-  background: rgba(238,136,136,.18);
-  border-color: var(--yd-accent);
-  color: var(--yd-accent);
-}
-.yd-hover-zoom-label {
-  min-width: 42px;
-  color: var(--yd-text);
-  font: 11px system-ui, sans-serif;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-#yd-hover-preview.yd-site-danbooru { --yd-accent:#5799dc; --yd-border:rgba(87,153,220,.34); }
-#yd-hover-preview.yd-site-yande { --yd-accent:#ee8888; --yd-border:rgba(238,136,136,.28); }
-#yd-hover-preview.yd-site-danbooru .yd-hover-tools button:hover { background:rgba(87,153,220,.18); border-color:var(--yd-accent); color:var(--yd-accent); }
 
 .yd-badge {
   padding: 2px 8px;
@@ -881,6 +845,12 @@ body.yd-browse-lock { overflow:hidden !important; margin:0 !important; padding:0
 .yd-select { height:28px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:var(--yd-bg); color:var(--yd-text); font-size:12px; cursor:pointer; }
 .yd-blur-toggle { display:inline-flex; align-items:center; gap:5px; color:var(--yd-text); font-size:12px; white-space:nowrap; cursor:pointer; }
 .yd-blur-toggle input { width:15px; height:15px; margin:0; accent-color:var(--yd-accent); cursor:pointer; }
+.yd-filter-wrap { display:inline-flex; align-items:center; gap:0; padding:2px; border:1px solid var(--yd-border); border-radius:999px; background:var(--yd-surface); overflow:hidden; }
+.yd-filter-mode { height:27px; padding:0 11px; border:0; border-radius:999px 0 0 999px; background:var(--yd-accent); color:#18181b; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap; }
+.yd-filter-items { display:inline-flex; align-items:center; gap:0; }
+.yd-filter-item { height:27px; min-width:44px; padding:0 11px; border:0; border-radius:0; font-size:11px; font-weight:600; cursor:pointer; background:var(--yd-surface-elev); color:var(--yd-muted); }
+.yd-filter-item:last-child { border-radius:0 999px 999px 0; }
+.yd-filter-item.is-active { background:var(--yd-accent); color:#18181b; font-weight:700; }
 ${overlayStart >= 0 && badgeStart > overlayStart ? fullCss.slice(overlayStart, badgeStart) : ''}
 ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 `;
@@ -925,64 +895,74 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
   const initHoverPreview = () => {
     if (document.getElementById('yd-hover-preview')) return;
     const isDanbooru = location.hostname === 'danbooru.donmai.us';
-    const cardSelector = isDanbooru ? 'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li' : '#post-list-posts a.thumb';
+    const cardSelector = isDanbooru
+      ? 'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li'
+      : '#post-list-posts a.thumb';
     const preview = document.createElement('div');
     preview.id = 'yd-hover-preview';
-    preview.className = isDanbooru ? 'yd-site-danbooru' : 'yd-site-yande';
-    preview.innerHTML = '<div class="yd-hover-stage"><img alt="悬浮大图预览"></div><div class="yd-hover-tools"><button type="button" data-preview-zoom="out" aria-label="缩小窗口">−</button><span class="yd-hover-zoom-label">1.0×</span><button type="button" data-preview-zoom="in" aria-label="放大窗口">+</button><button type="button" data-preview-zoom="reset">重置</button></div>';
+    preview.innerHTML = '<img alt="悬浮大图预览">';
     document.body.appendChild(preview);
     const image = preview.querySelector('img');
-    const zoomLabel = preview.querySelector('.yd-hover-zoom-label');
     let activeCard = null, hideTimer = null, upgradeTimer = null, requestToken = 0, pointerX = 0, pointerY = 0;
 
     const getPreviewZoom = () => Math.max(1, Math.min(4, Number(readJson(STORAGE_KEYS.previewZoom, 1)) || 1));
 
     const positionPreview = () => {
       if (!preview.classList.contains('is-visible')) return;
-      const gap = 18;
-      const width = preview.offsetWidth || 380;
-      const height = preview.offsetHeight || 460;
+      const margin = 8;
+      const gap = 16;
+      const viewportW = document.documentElement.clientWidth || window.innerWidth;
+      const viewportH = document.documentElement.clientHeight || window.innerHeight;
+      const rect = preview.getBoundingClientRect();
+      const width = Math.min(rect.width || preview.offsetWidth || 380, Math.max(80, viewportW - margin * 2));
+      const height = Math.min(rect.height || preview.offsetHeight || 460, Math.max(80, viewportH - margin * 2));
+
       let left = pointerX + gap;
+      if (left + width > viewportW - margin) {
+        const aboveLeft = pointerX - width - gap;
+        left = aboveLeft >= margin ? aboveLeft : Math.max(margin, viewportW - width - margin);
+      }
+
       let top = pointerY + gap;
-      if (left + width > window.innerWidth - 12) left = pointerX - width - gap;
-      if (top + height > window.innerHeight - 12) top = pointerY - height - gap;
-      preview.style.left = Math.max(12, Math.min(left, window.innerWidth - width - 12)) + 'px';
-      preview.style.top = Math.max(12, Math.min(top, window.innerHeight - height - 12)) + 'px';
+      if (top + height > viewportH - margin) {
+        const aboveTop = pointerY - height - gap;
+        top = aboveTop >= margin ? aboveTop : Math.max(margin, viewportH - height - margin);
+      }
+
+      const clampedLeft = Math.max(margin, Math.min(left, viewportW - width - margin));
+      const clampedTop = Math.max(margin, Math.min(top, viewportH - height - margin));
+      preview.style.transform = `translate3d(${Math.round(clampedLeft)}px, ${Math.round(clampedTop)}px, 0)`;
     };
 
-    // 调节外框窗口倍数（基准 380px × 460px 乘以倍数），加载大图时窗口外框尺寸保持恒定
     const applyBoxScale = (value = getPreviewZoom()) => {
       const scale = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
       preview.style.setProperty('--yd-box-scale', String(scale));
-      zoomLabel.textContent = scale.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '×';
       positionPreview();
     };
 
     const cancelUpgrade = () => { clearTimeout(upgradeTimer); upgradeTimer = null; requestToken += 1; };
+    const hideNow = () => {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      cancelUpgrade();
+      preview.classList.remove('is-visible');
+      preview.style.transform = '';
+      image.removeAttribute('src');
+      activeCard = null;
+    };
     const scheduleHide = () => {
       clearTimeout(hideTimer);
-      hideTimer = setTimeout(() => {
-        cancelUpgrade(); preview.classList.remove('is-visible');
-        image.removeAttribute('src'); image.classList.remove('yd-hover-sharp'); activeCard = null;
-      }, 240);
+      hideTimer = setTimeout(hideNow, 80);
     };
-    preview.addEventListener('mouseenter', () => clearTimeout(hideTimer));
-    preview.addEventListener('mouseleave', scheduleHide);
-    preview.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-preview-zoom]');
-      if (!button) return;
-      const current = getPreviewZoom();
-      const next = button.dataset.previewZoom === 'in' ? current + 0.25 : button.dataset.previewZoom === 'out' ? current - 0.25 : 1;
-      const safe = Math.max(1, Math.min(4, Math.round(next * 4) / 4));
-      writeJson(STORAGE_KEYS.previewZoom, safe);
-      applyBoxScale(safe);
-    });
+
     const findImage = (card) => {
       if (card.matches('a.thumb')) return card.querySelector('img');
       const link = card.matches('a[href*="/posts/"]') ? card : card.querySelector('a[href*="/posts/"]');
       return link?.querySelector('img') || card.querySelector('img');
     };
-    const getCardId = (card) => isDanbooru ? getDanbooruPostId(card) : (Number((card.getAttribute('href') || '').match(/\/post\/show\/(\d+)/)?.[1]) || 0);
+    const getCardId = (card) => isDanbooru
+      ? getDanbooruPostId(card)
+      : (Number((card.getAttribute('href') || '').match(/\/post\/show\/(\d+)/)?.[1]) || 0);
     const fetchYandePost = async (id) => {
       const response = await fetch('/post.json?api_version=2&tags=id:' + id, { credentials: 'same-origin' });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -995,52 +975,78 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       try {
         const post = isDanbooru ? await fetchDanbooruPost(id) : await fetchYandePost(id);
         if (token !== requestToken || card !== activeCard || !post) return;
-        const sharpUrl = isDanbooru ? (post.large_file_url || post.file_url || '') : (post.sample_url || post.jpeg_url || post.file_url || '');
+        const sharpUrl = isDanbooru
+          ? (post.large_file_url || post.file_url || '')
+          : (post.sample_url || post.jpeg_url || post.file_url || '');
         if (!sharpUrl || sharpUrl === image.src) return;
-        const sharpImage = new Image(); sharpImage.decoding = 'async';
+        const sharpImage = new Image();
+        sharpImage.decoding = 'async';
         sharpImage.onload = () => {
           if (token !== requestToken || card !== activeCard) return;
           image.src = sharpUrl;
-          image.classList.add('yd-hover-sharp');
         };
         sharpImage.src = sharpUrl;
       } catch {}
     };
+    const stripNativeTitle = (card, img) => {
+      if (!isDanbooru) {
+        [card, img, card.parentElement].forEach((el) => {
+          if (el && el.hasAttribute('title')) {
+            if (!el.hasAttribute('data-yd-orig-title')) {
+              el.setAttribute('data-yd-orig-title', el.getAttribute('title'));
+            }
+            el.removeAttribute('title');
+          }
+        });
+      }
+    };
+
     const showPreview = (card, event) => {
       const img = findImage(card);
       if (!img) return;
+      stripNativeTitle(card, img);
       const fastUrl = img.currentSrc || img.src || img.getAttribute('data-src') || '';
       if (!fastUrl) return;
-      clearTimeout(hideTimer); cancelUpgrade(); activeCard = card;
-      pointerX = event.clientX; pointerY = event.clientY;
-      image.classList.remove('yd-hover-sharp');
+      clearTimeout(hideTimer);
+      cancelUpgrade();
+      activeCard = card;
+      pointerX = event.clientX;
+      pointerY = event.clientY;
       if (image.src !== fastUrl) image.src = fastUrl;
       preview.classList.add('is-visible');
       applyBoxScale();
       const token = requestToken;
       upgradeTimer = setTimeout(() => upgradePreview(card, token), 320);
     };
+
     document.addEventListener('mouseover', (event) => {
-      if (preview.contains(event.target)) return;
       let card = event.target.closest(cardSelector);
       if (!card && isDanbooru) {
         const link = event.target.closest('a[href*="/posts/"]');
         if (link) card = link.closest('li, article, .post-preview') || link;
       }
-      if (!card) return;
+      if (!card) {
+        if (activeCard) hideNow();
+        return;
+      }
       if (card === activeCard && preview.classList.contains('is-visible')) return;
       showPreview(card, event);
     });
     document.addEventListener('mousemove', (event) => {
-      if (!activeCard || preview.contains(event.target)) return;
-      pointerX = event.clientX; pointerY = event.clientY; positionPreview();
-    });
+      if (!activeCard) return;
+      pointerX = event.clientX;
+      pointerY = event.clientY;
+      positionPreview();
+    }, { passive: true });
     document.addEventListener('mouseout', (event) => {
       const card = event.target.closest(cardSelector);
-      if (!card || card !== activeCard || preview.contains(event.relatedTarget)) return;
+      if (!card || card !== activeCard) return;
       if (event.relatedTarget && card.contains(event.relatedTarget)) return;
       scheduleHide();
     });
+    document.addEventListener('scroll', () => {
+      if (activeCard) hideNow();
+    }, { capture: true, passive: true });
     document.getElementById('yd-preview-zoom')?.addEventListener('input', (event) => applyBoxScale(Number(event.target.value)));
     document.getElementById('yd-db-preview-zoom')?.addEventListener('input', (event) => applyBoxScale(Number(event.target.value)));
   };
@@ -1059,6 +1065,10 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         <option value="false">隐藏左侧边栏</option>
         <option value="true">显示左侧边栏</option>
       </select>
+      <div class="yd-filter-wrap" data-role="classic-rating-filter">
+        <button type="button" class="yd-filter-mode" data-action="rating-mode" title="点击切换年龄分级 / 原生分级">年龄分级</button>
+        <div class="yd-filter-items" data-role="rating-filter-items"></div>
+      </div>
       <label class="yd-toolbar-zoom" title="调整普通模式下作品预览的显示尺寸">
         <span>预览查看尺寸</span>
         <input id="yd-hd-range" type="range" min="1" max="4" step="0.25" aria-label="预览查看尺寸">
@@ -1137,6 +1147,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     applyHD(initHD);
     leftSel.addEventListener('change', () => applyLeft(leftSel.value === 'true'));
     hdRange.addEventListener('input', () => applyHD(hdRange.value));
+    bindRatingFilterControl(toolbar.querySelector('[data-role="classic-rating-filter"]'), false);
     document.getElementById('yd-enter-browse').addEventListener('click', onEnterBrowse);
   };
 
@@ -1168,6 +1179,220 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     return { mode, ageState, nativeState };
   };
 
+
+  const getRatingKeyByValue = (rating, isDanbooru) => {
+    const r = String(rating || '').toLowerCase();
+    if (isDanbooru) return ['g', 's', 'q', 'e'].includes(r) ? r : 'g';
+    return ['s', 'q', 'e'].includes(r) ? r : 's';
+  };
+
+  const getRatingGroupByValue = (rating, isDanbooru) => {
+    const r = getRatingKeyByValue(rating, isDanbooru);
+    if (isDanbooru) return r === 'g' ? 'sfw' : 'nsfw';
+    return r === 's' ? 'sfw' : 'nsfw';
+  };
+
+  const isRatingAllowed = (rating, isDanbooru) => {
+    const { mode, ageState, nativeState } = loadRatingStates(isDanbooru);
+    if (mode === 'age') {
+      return Boolean(ageState[getRatingGroupByValue(rating, isDanbooru)] ?? true);
+    }
+    return Boolean(nativeState[getRatingKeyByValue(rating, isDanbooru)] ?? true);
+  };
+
+  const renderRatingFilterMarkup = (mode, ageState, nativeState, isDanbooru) => {
+    const items = mode === 'age'
+      ? [{ key: 'sfw', label: 'SFW' }, { key: 'nsfw', label: 'NSFW' }]
+      : (isDanbooru
+        ? [{ key: 'g', label: 'G' }, { key: 's', label: 'S' }, { key: 'q', label: 'Q' }, { key: 'e', label: 'E' }]
+        : [{ key: 's', label: 'S' }, { key: 'q', label: 'Q' }, { key: 'e', label: 'E' }]);
+    const state = mode === 'age' ? ageState : nativeState;
+    return items.map(({ key, label }, index) => {
+      const tone = items.length === 2 ? (index === 0 ? 1 : 4) : (index + 1);
+      return `<button type="button" class="yd-filter-item ${state[key] ? 'is-active' : ''}" data-rating-key="${key}" data-tone="${tone}" aria-pressed="${Boolean(state[key])}">${label}</button>`;
+    }).join('');
+  };
+
+
+  const yandeRatingCache = new Map();
+
+  const extractDomRating = (card) => {
+    if (!card) return '';
+    const direct = card.dataset?.rating
+      || card.getAttribute?.('data-rating')
+      || card.querySelector?.('[data-rating]')?.getAttribute?.('data-rating')
+      || '';
+    if (direct) return String(direct).toLowerCase();
+
+    const cls = String(card.className || '');
+    const clsMatch = cls.match(/\brating-([gsqe])\b/i)?.[1]
+      || card.querySelector?.('[class*="rating-"]')?.className?.match(/\brating-([gsqe])\b/i)?.[1];
+    if (clsMatch) return String(clsMatch).toLowerCase();
+
+    const text = String(card.textContent || '');
+    const ratingAttrMatch = text.match(/\bRating\s*:\s*(Safe|Sensitive|Questionable|Explicit)\b/i)?.[1];
+    if (ratingAttrMatch) {
+      const map = { safe: 's', sensitive: 's', questionable: 'q', explicit: 'e' };
+      return map[ratingAttrMatch.toLowerCase()] || '';
+    }
+    return '';
+  };
+
+  const getYandePostIdFromCard = (card) => {
+    const idAttr = String(card?.id || '');
+    const m1 = idAttr.match(/^p(\d+)$/i);
+    if (m1) return Number(m1[1]);
+    const href = card?.querySelector?.('a[href*="/post/show/"]')?.getAttribute('href') || '';
+    const m2 = href.match(/\/post\/show\/(\d+)/);
+    return m2 ? Number(m2[1]) : 0;
+  };
+
+  const hydrateYandeRatingsIfNeeded = async (cards) => {
+    const missing = [];
+    for (const card of cards) {
+      if (extractDomRating(card)) continue;
+      const postId = getYandePostIdFromCard(card);
+      if (!postId) continue;
+      if (yandeRatingCache.has(postId)) {
+        card.dataset.ydRating = yandeRatingCache.get(postId);
+      } else {
+        missing.push({ card, postId });
+      }
+    }
+    if (!missing.length) return false;
+
+    let updated = false;
+    try {
+      const ids = [...new Set(missing.map((x) => x.postId))];
+      const batchSize = 50;
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const chunk = ids.slice(i, i + batchSize);
+        const resp = await fetch(`/post.json?api_version=2&tags=id:${chunk.join(',')}`, {
+          credentials: 'same-origin',
+        });
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        const list = Array.isArray(data) ? data : (data?.posts || []);
+        for (const post of list) {
+          if (!post?.id || !post?.rating) continue;
+          yandeRatingCache.set(Number(post.id), String(post.rating).toLowerCase());
+        }
+      }
+      for (const { card, postId } of missing) {
+        const r = yandeRatingCache.get(postId);
+        if (r) {
+          card.dataset.ydRating = r;
+          updated = true;
+        }
+      }
+    } catch (err) {
+      console.warn('[Yande.re 分级过滤] 拉取分级信息失败:', err);
+    }
+    return updated;
+  };
+
+  const updateHiddenCountBadge = (isDanbooru, totalCount, hiddenCount) => {
+    const badgeId = isDanbooru ? 'yd-db-hidden-stat' : 'yd-classic-hidden-stat';
+    let el = document.getElementById(badgeId);
+    if (!el) {
+      el = document.createElement('span');
+      el.id = badgeId;
+      el.style.cssText = 'font-size:11px;color:var(--yd-muted,#9ca3af);padding:0 6px;white-space:nowrap;';
+      if (isDanbooru) {
+        const toolbar = document.getElementById('yd-db-toolbar');
+        if (toolbar) toolbar.appendChild(el);
+      } else {
+        const toolbar = document.getElementById('yd-toolbar');
+        if (toolbar) toolbar.appendChild(el);
+      }
+    }
+    if (el) {
+      el.textContent = hiddenCount > 0 ? `已隐藏 ${hiddenCount}/${totalCount}` : '';
+    }
+  };
+
+  const applyClassicRatingFilter = (isDanbooru) => {
+    const selector = isDanbooru
+      ? 'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li, #post-list-posts > li'
+      : '#post-list-posts > li';
+    const seenCards = new Set();
+    const cards = [];
+    document.querySelectorAll(selector).forEach((card) => {
+      if (!card || seenCards.has(card)) return;
+      if (card.closest('#yd-masonry-overlay, #yd-hover-preview, #yd-settings-panel, #yd-db-preview-settings-panel')) return;
+      seenCards.add(card);
+      cards.push(card);
+    });
+
+    const missingYande = [];
+    let hiddenCount = 0;
+    for (const card of cards) {
+      const ratingMatch = card.dataset?.ydRating || extractDomRating(card);
+      if (!ratingMatch) {
+        if (!isDanbooru) missingYande.push(card);
+        card.style.display = '';
+        continue;
+      }
+      const allowed = isRatingAllowed(ratingMatch, isDanbooru);
+      card.style.display = allowed ? '' : 'none';
+      if (!allowed) hiddenCount++;
+    }
+
+    updateHiddenCountBadge(isDanbooru, cards.length, hiddenCount);
+
+    if (!isDanbooru && missingYande.length && !applyClassicRatingFilter._hydrating) {
+      applyClassicRatingFilter._hydrating = true;
+      hydrateYandeRatingsIfNeeded(missingYande).then((changed) => {
+        applyClassicRatingFilter._hydrating = false;
+        if (changed) applyClassicRatingFilter(false);
+      });
+    }
+  };
+
+  const bindRatingFilterControl = (container, isDanbooru, onChange) => {
+    if (!container || container.dataset.ydFilterBound === '1') return;
+    container.dataset.ydFilterBound = '1';
+    const modeBtn = container.querySelector('[data-action="rating-mode"]');
+    const itemsWrap = container.querySelector('[data-role="rating-filter-items"]');
+    const sync = () => {
+      const prefs = loadRatingStates(isDanbooru);
+      if (modeBtn) {
+        modeBtn.textContent = prefs.mode === 'age' ? '年龄分级' : '原生分级';
+      }
+      if (itemsWrap) {
+        itemsWrap.innerHTML = renderRatingFilterMarkup(prefs.mode, prefs.ageState, prefs.nativeState, isDanbooru);
+      }
+      applyClassicRatingFilter(isDanbooru);
+      if (typeof onChange === 'function') onChange(prefs);
+    };
+    modeBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const prefs = loadRatingStates(isDanbooru);
+      const nextMode = prefs.mode === 'age' ? 'native' : 'age';
+      writeJson(STORAGE_KEYS.ratingMode, nextMode);
+      sync();
+    });
+    itemsWrap?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const button = e.target.closest('[data-rating-key]');
+      if (!button) return;
+      const key = button.dataset.ratingKey;
+      const prefs = loadRatingStates(isDanbooru);
+      if (prefs.mode === 'age') {
+        prefs.ageState[key] = !prefs.ageState[key];
+      } else {
+        prefs.nativeState[key] = !prefs.nativeState[key];
+      }
+      syncRatingStates(prefs.mode, prefs.ageState, prefs.nativeState, isDanbooru);
+      saveRatingStates(prefs.ageState, prefs.nativeState);
+      sync();
+    });
+    sync();
+    return sync;
+  };
+
   const getSiteBadgeHtml = (isDanbooru) => {
     if (isDanbooru) {
       return '<span class="yd-settings-site-icon yd-site-danbooru" title="Danbooru">D</span>';
@@ -1195,11 +1420,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.lightBlur = Boolean(readJson(STORAGE_KEYS.lightBlur, true));
 
       this.isOpen = false;
+      applyClassicRatingFilter(this.isDanbooru);
       this.loading = false;
       this.noMore = false;
       this.userScrolled = false;
       this.activeIndex = -1;
-      this.viewerVariantKey = 'sample';
+      this.viewerVariantKey = 'original';
 
       this.overlay = null;
       this.scrollArea = null;
@@ -1292,12 +1518,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
     getInitialViewerVariantKey(post) {
       const variants = this.getPostVariants(post);
-      const sample = variants.find((v) => v.key === 'sample' && v.url);
-      if (sample) return 'sample';
+      const orig = variants.find((v) => v.key === 'original' && v.url);
+      if (orig) return 'original';
       const jpeg = variants.find((v) => v.key === 'jpeg' && v.url);
       if (jpeg) return 'jpeg';
-      const orig = variants.find((v) => v.key === 'original' && v.url);
-      return orig ? 'original' : 'sample';
+      const sample = variants.find((v) => v.key === 'sample' && v.url);
+      return sample ? 'sample' : 'original';
     }
 
     getViewerUrl(post, key = this.viewerVariantKey) {
@@ -1401,7 +1627,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       const actionBarStyle = document.createElement('style');
       actionBarStyle.id = 'yd-lightbox-action-bar-style';
       actionBarStyle.textContent = `
-.yd-lightbox-panel { width: min(1140px, 96vw); box-sizing: border-box; }
+.yd-lightbox-panel { width: min(1140px, 96vw); height: min(88vh, 860px); max-height: 94vh; box-sizing: border-box; }
 .yd-dock { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 8px; overflow: visible; }
 .yd-dock-section { display: contents; }
 .yd-dock-section-title { display: none; }
@@ -1410,9 +1636,46 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 .yd-lightbox-info-line { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; min-height: 20px; padding: 0 2px; color: var(--yd-muted); font-size: 11px; line-height: 1.4; }
 .yd-lightbox-info-line span { white-space: nowrap; }
 .yd-lightbox-info-line strong { color: var(--yd-text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.yd-lightbox-current-spec { color: var(--yd-accent); font-weight: 600; }
-.yd-lightbox-variants { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
-.yd-lightbox-variants span { white-space: nowrap; }
+.yd-lightbox-current-spec { display: inline-flex; align-items: center; gap: 5px; color: var(--yd-accent); font-weight: 600; }
+.yd-lightbox-current-spec.is-loading::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border: 1.8px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: yd-download-spin 0.7s linear infinite;
+}
+.yd-lightbox-variants { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.yd-size-badge {
+  appearance: none;
+  border: 1px solid var(--yd-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--yd-text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 2px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.yd-size-badge:hover,
+.yd-size-badge:focus-visible {
+  background: rgba(238, 136, 136, 0.16);
+  border-color: var(--yd-accent);
+  color: var(--yd-accent);
+  outline: none;
+}
+.yd-size-badge.is-active {
+  background: rgba(238, 136, 136, 0.24);
+  border-color: var(--yd-accent);
+  color: #fff;
+  font-weight: 600;
+}
 .yd-action-bar { display: flex; width: 100%; min-width: 0; min-height: 58px; overflow: hidden; border-radius: 9px; background: #fff; }
 .yd-action-segment { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 6px 3px; border: 0; border-radius: 0; color: #fff; font: inherit; cursor: pointer; transition: filter .15s ease; }
 .yd-action-segment.download { flex-grow: 1.2; }
@@ -1617,6 +1880,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
     async open() {
       this.buildDom();
+      const prefs = loadRatingStates(this.isDanbooru);
+      this.ratingMode = prefs.mode;
+      this.ratingAgeState = { ...prefs.ageState };
+      this.ratingNativeState = { ...prefs.nativeState };
+      this.syncFilterButtons();
+      this.renderGrid(false);
       this.isOpen = true;
       document.body.classList.add('yd-browse-lock');
       this.overlay.classList.add('is-open');
@@ -1633,6 +1902,15 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
     close() {
       this.closeLightbox();
+      applyClassicRatingFilter(this.isDanbooru);
+      const classicWrap = document.querySelector('[data-role="classic-rating-filter"]');
+      if (classicWrap) {
+        const prefs = loadRatingStates(this.isDanbooru);
+        const modeBtn = classicWrap.querySelector('[data-action="rating-mode"]');
+        const itemsWrap = classicWrap.querySelector('[data-role="rating-filter-items"]');
+        if (modeBtn) modeBtn.textContent = prefs.mode === 'age' ? '年龄分级' : '原生分级';
+        if (itemsWrap) itemsWrap.innerHTML = renderRatingFilterMarkup(prefs.mode, prefs.ageState, prefs.nativeState, this.isDanbooru);
+      }
       this.isOpen = false;
       if (this.dwellObserver) {
         this.gridEl?.querySelectorAll('img').forEach((img) => {
@@ -1918,29 +2196,71 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         || variantData.find((v) => v.url)
         || variantData[0];
 
+      const isCurrentViewer = () => loadToken === this._viewerLoadToken && this.activeIndex === this.posts.indexOf(post);
+
+      const getActiveVariant = () =>
+        variantData.find((v) => v.key === this.viewerVariantKey && v.url)
+        || variantData.find((v) => v.url)
+        || variantData[0];
+
+      let isVariantLoading = false;
+
+      const getVariantSpecText = (variant) => {
+        const w = variant?.loadedWidth || variant?.width;
+        const h = variant?.loadedHeight || variant?.height;
+        const sz = variant?.loadedSize || variant?.size;
+        return `[${formatSizeSpec(variant?.label || '', w, h, sz)}]`;
+      };
+
       this.dockMeta.innerHTML = `
         <div class="yd-lightbox-info-line">
           <span>ID：<strong>${post.id}</strong></span>
           <span>${ratingDisplay.label}</span>
-          <span class="yd-lightbox-current-spec" data-role="current-viewing">查看[${formatSizeSpec(currentVariant.label, currentVariant.width, currentVariant.height, currentVariant.size)}]中…</span>
-          <div class="yd-lightbox-variants" data-role="viewer-variants">
-            <span data-variant="original">${formatSizeSpec('原图', variantData[0]?.width, variantData[0]?.height, variantData[0]?.size)}</span>
-            <span data-variant="jpeg">${formatSizeSpec('JPEG', variantData[1]?.width, variantData[1]?.height, variantData[1]?.size)}</span>
-            <span data-variant="sample">${formatSizeSpec('样图', variantData[2]?.width, variantData[2]?.height, variantData[2]?.size)}</span>
-          </div>
+          <span class="yd-lightbox-current-spec" data-role="current-viewing"></span>
+          <div class="yd-lightbox-variants" data-role="viewer-variants"></div>
         </div>`;
 
       const variantBox = this.dockMeta.querySelector('[data-role="viewer-variants"]');
       const currentSpecEl = this.dockMeta.querySelector('[data-role="current-viewing"]');
-      const isCurrentViewer = () => loadToken === this._viewerLoadToken && this.activeIndex === this.posts.indexOf(post);
+      const sizeTooltip = '点击切换当前查看图片的尺寸';
 
-      const syncViewerSpecText = () => {
+      const syncViewerSpecText = (loading = isVariantLoading) => {
         if (!isCurrentViewer() || !currentSpecEl) return;
-        const activeVar = variantData.find((v) => v.key === this.viewerVariantKey && v.url) || currentVariant;
-        const w = activeVar.loadedWidth || activeVar.width;
-        const h = activeVar.loadedHeight || activeVar.height;
-        const sz = activeVar.loadedSize || activeVar.size;
-        currentSpecEl.textContent = `查看[${formatSizeSpec(activeVar.label, w, h, sz)}]中…`;
+        isVariantLoading = Boolean(loading);
+        currentSpecEl.classList.toggle('is-loading', isVariantLoading);
+        currentSpecEl.textContent = `查看${getVariantSpecText(getActiveVariant())}中…`;
+      };
+
+      const renderVariantBadges = () => {
+        if (!isCurrentViewer() || !variantBox) return;
+        variantBox.replaceChildren();
+        variantData.forEach((variant) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'yd-size-badge' + (variant.key === this.viewerVariantKey ? ' is-active' : '');
+          btn.dataset.variant = variant.key;
+          btn.title = sizeTooltip;
+          btn.setAttribute('aria-label', `${variant.label}，${sizeTooltip}`);
+          btn.textContent = getVariantSpecText(variant);
+          if (!variant.url) {
+            btn.disabled = true;
+            btn.title = '当前尺寸暂无可用链接';
+          } else {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (this.viewerVariantKey === variant.key) return;
+              this.viewerVariantKey = variant.key;
+              this.zoomScale = 1;
+              this.panX = 0;
+              this.panY = 0;
+              this.applyLightboxTransform();
+              renderVariantBadges();
+              syncViewerSpecText();
+              loadVariantImage(variant, false);
+            });
+          }
+          variantBox.appendChild(btn);
+        });
       };
 
       const updateVariantInfo = (variant, width, height, size) => {
@@ -1948,14 +2268,71 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         if (width > 0) variant.loadedWidth = width;
         if (height > 0) variant.loadedHeight = height;
         if (size > 0) variant.loadedSize = size;
-        const node = variantBox.querySelector(`[data-variant="${variant.key}"]`);
-        if (node) {
-          node.textContent = formatSizeSpec(variant.label, variant.loadedWidth || variant.width, variant.loadedHeight || variant.height, variant.loadedSize || variant.size);
+        const btn = variantBox?.querySelector(`[data-variant="${variant.key}"]`);
+        if (btn) {
+          btn.textContent = getVariantSpecText(variant);
         }
         if (variant.key === this.viewerVariantKey) {
           syncViewerSpecText();
         }
       };
+
+      const loadVariantImage = (targetVariant, delayUpgrade = false) => {
+        if (this._viewerDwellTimer) {
+          clearTimeout(this._viewerDwellTimer);
+          this._viewerDwellTimer = null;
+        }
+        const desiredUrl = targetVariant?.url || this.getViewerUrl(post, this.viewerVariantKey);
+        const thumbFallback = this.getThumbUrl(post) || desiredUrl;
+
+        const applyLoaded = (urlToShow) => {
+          if (!isCurrentViewer() || !urlToShow) return;
+          this.stageImg.src = urlToShow;
+          syncViewerSpecText(false);
+        };
+
+        if (delayUpgrade && desiredUrl && desiredUrl !== thumbFallback) {
+          if (thumbFallback) this.stageImg.src = thumbFallback;
+          syncViewerSpecText(false);
+          this._viewerDwellTimer = window.setTimeout(() => {
+            this._viewerDwellTimer = null;
+            if (!isCurrentViewer()) return;
+            syncViewerSpecText(true);
+            const loader = new Image();
+            loader.decoding = 'async';
+            loader.onload = () => {
+              if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
+              applyLoaded(desiredUrl);
+              updateVariantInfo(targetVariant, loader.naturalWidth, loader.naturalHeight, targetVariant.size);
+            };
+            loader.onerror = () => {
+              if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
+              syncViewerSpecText(false);
+            };
+            loader.src = desiredUrl;
+          }, 250);
+        } else if (desiredUrl) {
+          const prevSrc = this.stageImg.src;
+          syncViewerSpecText(true);
+          const loader = new Image();
+          loader.decoding = 'async';
+          loader.onload = () => {
+            if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
+            applyLoaded(desiredUrl);
+            updateVariantInfo(targetVariant, loader.naturalWidth, loader.naturalHeight, targetVariant.size);
+          };
+          loader.onerror = () => {
+            if (!isCurrentViewer()) return;
+            if (prevSrc) this.stageImg.src = prevSrc;
+            syncViewerSpecText(false);
+          };
+          loader.src = desiredUrl;
+        } else {
+          syncViewerSpecText(false);
+        }
+      };
+
+      renderVariantBadges();
 
       variantData.forEach((variant) => {
         if (!variant.url) return;
@@ -1967,28 +2344,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         }
       });
 
-      const thumbFallback = this.getThumbUrl(post) || currentVariant.url;
-      const desiredUrl = this.getViewerUrl(post, this.viewerVariantKey);
-      if (thumbFallback) {
-        this.stageImg.src = thumbFallback;
-      }
-
-      if (desiredUrl && desiredUrl !== thumbFallback) {
-        this._viewerDwellTimer = window.setTimeout(() => {
-          this._viewerDwellTimer = null;
-          if (!isCurrentViewer()) return;
-          const loader = new Image();
-          loader.decoding = 'async';
-          loader.onload = () => {
-            if (!isCurrentViewer()) return;
-            this.stageImg.src = desiredUrl;
-            updateVariantInfo(currentVariant, loader.naturalWidth, loader.naturalHeight, currentVariant.size);
-          };
-          loader.src = desiredUrl;
-        }, 250);
-      } else if (desiredUrl) {
-        this.stageImg.src = desiredUrl;
-      }
+      loadVariantImage(currentVariant, true);
 
       this.dockActions.innerHTML = '';
       this.dockActions.className = 'yd-dock-group';
@@ -2077,318 +2433,73 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
   }
 
-  const TAG_MAP = {
-    "4koma": "四格漫画",
-    "5-toubun_no_hanayome": "五等分的新娘",
-    "anal": "肛交",
-    "angel": "天使",
-    "angel_beats!": "Angel Beats!",
-    "animal_ears": "兽耳",
-    "anthropomorphization": "拟人化",
-    "anus": "肛门露出",
-    "areola": "乳晕",
-    "arknights": "明日方舟",
-    "armor": "盔甲/装甲",
-    "artist_revision": "画师修改",
-    "ass": "臀部",
-    "ass_grab": "持股/捏臀",
-    "atelier": "炼金工房系列",
-    "autographed": "亲笔签名",
-    "azur_lane": "碧蓝航线",
-    "bakemonogatari": "化物语",
-    "bandages": "绷带",
-    "bandaid": "创可贴/绷带",
-    "bang_dream!": "BanG Dream!",
-    "baseball": "棒球",
-    "basketball": "篮球",
-    "bathing": "沐浴",
-    "benghuai_xueyuan": "崩坏学园",
-    "bike_shorts": "自行车短裤",
-    "bikini": "比基尼",
-    "bikini_armor": "比基尼装甲/轻薄盔甲",
-    "bikini_top": "比基尼乳罩",
-    "black_rock_shooter": "黑岩射手",
-    "blood": "血腥",
-    "bloomers": "灯笼裤/宽松短裤",
-    "blue_archive": "碧蓝档案",
-    "bodysuit": "紧身衣裤",
-    "boku_wa_tomodachi_ga_sukunai": "我的朋友很少",
-    "bondage": "束缚",
-    "bottomless": "下身露出",
-    "bra": "乳罩",
-    "breast_grab": "握乳",
-    "breast_hold": "托乳",
-    "breasts": "乳",
-    "bukkake": "颜射",
-    "bunny_ears": "兔耳",
-    "bunny_girl": "兔女郎",
-    "buruma": "运动短裤",
-    "business_suit": "西装/职业服",
-    "calendar": "日历",
-    "cameltoe": "阴户凸显",
-    "card": "卡牌",
-    "card_captor_sakura": "魔卡少女樱",
-    "censored": "有码",
-    "cg": "CG/计算机动画",
-    "chainsaw": "电锯",
-    "character_design": "角色设计",
-    "cheerleader": "啦啦队队员",
-    "chibi": "Q版",
-    "chinadress": "旗袍",
-    "choujigen_game_neptune": "超次元游戏海王星",
-    "christmas": "圣诞",
-    "cleavage": "乳沟",
-    "code_geass": "反叛的鲁路修",
-    "condom": "避孕套",
-    "corset": "(束腰)紧身内衣",
-    "cosplay": "角色扮演",
-    "cream": "奶油",
-    "cropped": "裁剪图",
-    "crossdress": "变装",
-    "crossover": "作品联动/混合同人",
-    "cum": "精液",
-    "cunnilingus": "品玉/舔阴",
-    "dakimakura": "抱枕",
-    "darling_in_the_franxx": "DARLING in the FRANXX",
-    "date_a_live": "约会大作战",
-    "detexted": "去字图片",
-    "devil": "魔鬼/恶魔",
-    "digital_version": "数字版",
-    "dildo": "假阳具",
-    "disc_cover": "光盘封面",
-    "dress": "连衣裙",
-    "dress_shirt": "衬衫",
-    "duplicate": "重复图片",
-    "elf": "精灵",
-    "endcard": "片尾插图",
-    "erect_nipples": "乳尖",
-    "expression": "角色展示/立绘",
-    "extreme_content": "极端",
-    "eyepatch": "眼罩",
-    "fairy": "精灵/小精灵",
-    "fate/kaleid_liner_prisma_illya": "Fate/kaleid liner 魔法少女☆伊莉雅",
-    "feet": "足",
-    "fellatio": "口交",
-    "final_fantasy": "最终幻想",
-    "final_fantasy_vii": "最终幻想 VII",
-    "final_fantasy_xiv": "最终幻想 14",
-    "fingering": "指交",
-    "fire_emblem": "火焰纹章",
-    "fire_emblem_heroes": "火焰之纹章：英雄云集",
-    "fire_emblem_kakusei": "火焰之纹章：觉醒",
-    "fire_emblem_three_houses": "火焰之纹章：风花雪月",
-    "fishnets": "鱼网袜",
-    "fixed": "修改",
-    "footjob": "足交",
-    "fundoshi": "褌/兜裆布",
-    "futanari": "扶她",
-    "game_cg": "游戏CG",
-    "gangbang": "乱交",
-    "garter": "袜带",
-    "garter_belt": "吊袜腰带",
-    "genderswap": "性转",
-    "genshin_impact": "原神",
-    "girls_frontline": "少女前线",
-    "girls_und_panzer": "少女与战车",
-    "gochuumon_wa_usagi_desu_ka?": "请问您今天要来点兔子吗？",
-    "gothic_lolita": "哥特式洛丽塔",
-    "granblue_fantasy": "碧蓝幻想",
-    "guitar": "吉他",
-    "gun": "枪炮",
-    "gundam": "高达",
-    "guro": "猎奇",
-    "halloween": "万圣节前夜",
-    "handjob": "打手枪",
-    "headphones": "耳机",
-    "heels": "高跟鞋",
-    "heterochromia": "虹膜异色",
-    "hibike!_euphonium": "吹响吧！上低音号",
-    "highschool_dxd": "恶魔高校D×D",
-    "honkai_impact": "崩坏 3",
-    "horns": "角",
-    "index_page": "索引页面",
-    "infinite_stratos": "IS/无限斯特拉托斯",
-    "inumimi": "犬耳",
-    "japanese_clothes": "日式服装",
-    "k-on!": "轻音少女",
-    "kaguya-sama_wa_kokurasetai_~tensai-tachi_no_renai_zunousen~": "辉夜大小姐想让我告白～天才们的恋爱头脑战～",
-    "kantai_collection": "舰队 Collection",
-    "kemono_friends": "兽娘动物园",
-    "kimetsu_no_yaiba": "鬼灭之刃",
-    "kimono": "和服",
-    "kitsune": "狐狸",
-    "kobayashi-san_chi_no_maid_dragon": "小林家的龙女仆",
-    "kono_subarashii_sekai_ni_shukufuku_wo!": "为美好的世界献上祝福！",
-    "lactation": "泌乳",
-    "landscape": "风景画",
-    "league_of_legends": "英雄联盟",
-    "leotard": "紧身连衣裤",
-    "line_art": "线条画",
-    "lingerie": "贴身内衣",
-    "little_busters!": "Little Busters!",
-    "loli": "萝莉",
-    "lolita_fashion": "洛丽塔",
-    "love_live!_nijigasaki_high_school_idol_club": "Love Live! 虹咲学园学园偶像同好会",
-    "lucky_star": "幸运星",
-    "maebari": "前貼り/遮盖私处",
-    "mahou_shoujo_lyrical_nanoha": "魔法少女奈叶",
-    "mahou_shoujo_lyrical_nanoha_strikers": "魔法少女奈叶 StrikerS",
-    "maid": "女仆",
-    "male": "男性",
-    "masturbation": "自摸/手淫",
-    "mecha": "机甲",
-    "mecha_musume": "机甲娘",
-    "megane": "眼镜",
-    "megaten": "女神转生系列",
-    "mermaid": "美人鱼",
-    "miko": "巫女",
-    "monochrome": "单色",
-    "monster": "怪物",
-    "monster_girl": "怪物女孩",
-    "monster_musume_no_iru_nichijou": "魔物娘的相伴日常",
-    "naked": "裸体",
-    "naked_apron": "裸体围裙",
-    "naked_cape": "裸体披风",
-    "naked_ribbon": "裸体丝带",
-    "neko": "猫",
-    "nekomimi": "猫耳",
-    "neon_genesis_evangelion": "新世纪福音战士",
-    "nier_automata": "尼尔：自动人形",
-    "nijisanji": "彩虹社",
-    "ninja": "忍者",
-    "nipple_slip": "露点",
-    "nipples": "乳头",
-    "no_bra": "无乳罩",
-    "nopan": "无胖次",
-    "nun": "修女",
-    "nurse": "护士",
-    "official_watermark": "官方水印",
-    "onsen": "温泉",
-    "open_shirt": "衬衫敞开",
-    "ore_no_imouto_ga_konnani_kawaii_wake_ga_nai": "我的妹妹哪有这么可爱！",
-    "overalls": "工装连衣裤",
-    "overwatch": "守望先锋",
-    "paizuri": "乳交",
-    "pajama": "睡衣",
-    "panties": "内裤",
-    "pantsu": "胖次",
-    "panty_pull": "胖次脱下",
-    "pantyhose": "吊带袜",
-    "parody": "仿拟/谐拟",
-    "partial_scan": "局部扫描",
-    "pasties": "乳贴",
-    "pee": "尿尿",
-    "penguin": "企鹅",
-    "penis": "阴茎",
-    "photo": "照片/现实背景",
-    "photoshop": "PS 改图",
-    "pirate": "海盗",
-    "pointy_ears": "尖耳朵",
-    "pokemon": "精灵宝可梦",
-    "possible_duplicate": "可能重复",
-    "pregnant": "孕妇",
-    "pretty_cure": "光之美少女",
-    "princess_connect": "公主连结",
-    "princess_connect!_re:dive": "公主连结 Re:Dive",
-    "profile_page": "角色资料页",
-    "pubic_hair": "阴毛",
-    "puella_magi_madoka_magica": "魔法少女小圆",
-    "pussy": "阴户",
-    "pussy_juice": "妹汁",
-    "queen's_blade": "女王之刃",
-    "raw_scan": "扫描原图",
-    "re_zero_kara_hajimeru_isekai_seikatsu": "Re:从零开始的异世界生活",
-    "robe": "长袍/礼服/睡袍",
-    "saenai_heroine_no_sodatekata": "路人女主的养成方法",
-    "sailor_moon": "美少女战士",
-    "sake": "日本清酒",
-    "sample": "样品图",
-    "sarashi": "晒し/缠胸布",
-    "school_swimsuit": "学校泳衣",
-    "see_through": "透视",
-    "seifuku": "制服",
-    "selfie": "自拍",
-    "senran_kagura": "闪乱神乐",
-    "sex": "性交",
-    "sheets": "床单",
-    "shimapan": "条纹胖次",
-    "shirt_lift": "衬衫掀起",
-    "shota": "正太",
-    "silhouette": "剪影/暗色轮廓/体形",
-    "sketch": "素描",
-    "skirt_lift": "裙摆掀起",
-    "sling_bikini": "吊带比基尼",
-    "smoking": "吸烟",
-    "soccer": "足球",
-    "sono_bisque_doll_wa_koi_wo_suru": "更衣人偶坠入爱河",
-    "spy_x_family": "间谍过家家",
-    "ssss.gridman": "SSSS.古立特",
-    "stick_poster": "海报",
-    "stockings": "长筒袜",
-    "strike_witches": "强袭魔女",
-    "string_panties": "细绳胖次",
-    "summer_dress": "夏装",
-    "suzumiya_haruhi_no_yuuutsu": "凉宫春日的忧郁",
-    "sweater": "毛衣",
-    "swimsuits": "泳衣",
-    "sword": "刀剑",
-    "sword_art_online": "刀剑神域",
-    "symmetrical_docking": "乳乳相接",
-    "tagme": "标签",
-    "tail": "兽尾",
-    "tan_lines": "日晒线",
-    "tattoo": "文身",
-    "tennis": "网球",
-    "tentacles": "触手",
-    "text": "文本",
-    "the_idolm@ster": "偶像大师",
-    "the_idolm@ster_cinderella_girls": "偶像大师灰姑娘女孩",
-    "the_idolm@ster_million_live!": "偶像大师百万现场",
-    "the_idolm@ster_shiny_colors": "偶像大师闪耀色彩",
-    "thighhighs": "过膝袜",
-    "thong": "丁字裤",
-    "to_aru_kagaku_no_railgun": "某科学的超电磁炮",
-    "to_aru_majutsu_no_index": "魔法禁书目录",
-    "to_heart_(series)": "To Heart 系列",
-    "to_heart_2": "To Heart 2",
-    "to_love_ru": "出包王女",
-    "to_love_ru_darkness": "出包王女 Darkness",
-    "topless": "上身露出",
-    "torn_clothes": "破衣",
-    "touhou": "东方",
-    "towel": "浴巾",
-    "translated": "文字已翻译(英文)",
-    "transparent_png": "背景透明",
-    "trap": "伪娘",
-    "tribadism": "磨豆腐/交叉体位",
-    "tutorial": "教程",
-    "uma_musume_pretty_derby": "赛马娘",
-    "umbrella": "伞",
-    "uncensored": "无码",
-    "underboob": "南半球",
-    "underwear": "内衣",
-    "undressing": "脱衣",
-    "uniform": "制服",
-    "valentine": "情人节",
-    "vibrator": "跳蛋",
-    "wa_maid": "和风女仆",
-    "waitress": "女侍",
-    "wallpaper": "壁纸",
-    "wardrobe_malfunction": "走光",
-    "weapon": "武器",
-    "wedding_dress": "婚纱",
-    "wet": "湿身",
-    "wet_clothes": "湿衣",
-    "wings": "翅膀",
-    "witch": "女巫",
-    "xenoblade": "异度神剑",
-    "xenoblade_chronicles_2": "异度神剑 2",
-    "yahari_ore_no_seishun_lovecome_wa_machigatteiru.": "我的青春恋爱喜剧果然有问题",
-    "yaoi": "蔷薇/男同",
-    "yukata": "浴衣",
-    "yuri": "百合",
-    "zhanjianshaonv": "战舰少女"
-  };
+    const TAG_MAP_CHUNKS = [
+    "=5aVmJn0EPo0jvV1Lvb0vbwV707ouu7phSJnd0JLbcaVfVPvDJhiMrhV1VFnlIKrvjvVwTX15Je0vbwVuEKLeIKrvjvVZPM08F00ipbybsYybYvBvx7ouyaVfVPzvzheKzrvpnhgRrBarn+cWJBaJJrfVr+vOnrcLnhxqzBunrrxVnhV1VvY6WKnyEUquqJnbAJLg4IL84IMg47LyM8of4yo6u7pcI7ps4zosIzpi4InlSTnuyaVfVvZtRMvy2Mc",
+    "aodhyYViyYvBvVmKmITowyzoiWUnw4IMxSTov4zoyuaVfVFxWJhayrhc1Jht3JhV1VFMxSTov4zoyuaVfVld8J+fyJhV1VPnwEKn8WPYvNbubK9iaYvBvZ8Mhy7qvjvVwTX1/ze0vbwVmITn54Tow4SqyqaVfVld1v+i0nhV1VPqyqaVfVFf1rhzcJhV1VlpmIzpx46MhyTMxI7qvjvVbzM0z7d0vbwVh4TpuI7qvjvVWJL0jJY1vbwVh4Jn5Azo",
+    "6MTou67KyW7olEzpuqaVfVPh1rrtwJhV1VvpyOKLjkTouqaVfVFw+F+fyJhV1VlpmIzp5yJL8WPYvL9hxCocy29bcmbxyYvBvDJnu67KuqaVfVlvov+f8vhV1VvpiEKLlWJn7WPYvVbvbeehxK9tzYvBvHzocEaoykJL7WPYv5VazoYvyYvBv5zpiMJnhIaVfVlbuvrfRvhV1VlMhy7pmIzpx0JqvjvVwTX1SnL0vbwVlSJM8WKMx0JqvjvVQP00",
+    "X7L0K7L0vbwVv47ovWKMx0JqvjvVOP10trc0vbwVxIzpiAaoyAzo6WPYv9WixYvBvRTofIzpv6JqvjvVLvn0fzn1oJY1vbwV0WzpyE7K0EUqyWUpsIJo6AKqg4ILgIaVfVlvbrrzInhV1VPouyzpiEKq5WPYv5LixCMixa9wyGdhx/PxSvhukvBdwrhV1VFomyTMuWJnlEaVfVPzbJhd3FhV1VPpuWUqvjvVBvc0CPL1izc0ZBV1vbwVa0TpsEao",
+    "yWKLjAaouWUqvjvVcpbyzU2vbwFxiv+h/rhf8J+ygJ+uJnhV1VPMyEKLfAaouWUqvjvV+ro05Je0vbwVfI7qiEaVfVFhJnBa9FhV1VFqiuJqiEaVfVlbuvBgtrhV1VlpyuTqik7Ls0zpiEaVfVvhUJhfpz+d1vhv9FhV1VlpmIToj4TqvjvVmAKMhgzpuERVmJn0Y190SlL01rL0vbwVmAKMhgzpuE7K6W8KyM8of46o5WPYvZocyibwaKVwye2u",
+    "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"
+  ];
+  const TAG_MAP = (() => {
+    try {
+      const std = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+      const rot = 'NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm5678901234+/=';
+      const map = new Map();
+      for (let i = 0; i < rot.length; i += 1) map.set(rot[i], std[i]);
+      const raw = TAG_MAP_CHUNKS.join('');
+      let b64Rev = '';
+      for (let i = 0; i < raw.length; i += 1) b64Rev += (map.get(raw[i]) ?? raw[i]);
+      const b64 = b64Rev.split('').reverse().join('');
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    } catch {
+      return {};
+    }
+  })();
 
   const MENU_MAP = {
     "My Account": "账户",
@@ -2631,7 +2742,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     const button = document.createElement('button');
     button.type = 'button';
     button.className = primary ? 'yd-btn-accent' : '';
-    button.textContent = label;
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" style="width:12px;height:12px;flex:0 0 auto;vertical-align:-1px;margin-right:4px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg><span>${label}</span>`;
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -2652,7 +2763,21 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     card.appendChild(tools);
   };
 
+  const stripDanbooruTooltips = (root = document) => {
+    root.querySelectorAll('[title], [data-title], [data-tooltip], [data-post-tooltip], [data-tag-tooltip]').forEach((el) => {
+      if (el.id && el.id.startsWith('yd-')) return;
+      if (el.closest?.('#yd-hover-preview, #yd-masonry-overlay, #yd-db-preview-settings-panel, .yd-db-card-tools')) return;
+      if (el.hasAttribute('title')) el.removeAttribute('title');
+      if (el.hasAttribute('data-title')) el.removeAttribute('data-title');
+      if (el.hasAttribute('data-tooltip')) el.removeAttribute('data-tooltip');
+      if (el.hasAttribute('data-post-tooltip')) el.removeAttribute('data-post-tooltip');
+      if (el.hasAttribute('data-tag-tooltip')) el.removeAttribute('data-tag-tooltip');
+    });
+    root.querySelectorAll('.ui-tooltip, [role="tooltip"], .post-tooltip, .tag-tooltip').forEach((tip) => tip.remove());
+  };
+
   const scanDanbooruCards = () => {
+    stripDanbooruTooltips(document);
     const candidates = new Set(document.querySelectorAll(
       'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li'
     ));
@@ -2716,37 +2841,161 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     document.addEventListener('keydown', (event) => { if (event.key === 'Escape') panel.classList.remove('is-open'); });
   };
 
+  const findDanbooruPostsSectionAnchor = () => {
+    const postSectionsMenu = document.querySelector('#content menu#post-sections, menu#post-sections, #c-posts menu');
+    if (postSectionsMenu && postSectionsMenu.parentNode) {
+      return { el: postSectionsMenu, pos: 'afterend' };
+    }
+    const postsLink = document.querySelector('#show-posts-link');
+    if (postsLink) {
+      const liOrMenu = postsLink.closest('menu, li, div');
+      if (liOrMenu && liOrMenu.parentNode) {
+        return { el: liOrMenu, pos: 'afterend' };
+      }
+    }
+    const postsContainer = document.querySelector('#posts');
+    if (postsContainer && postsContainer.parentNode) {
+      return { el: postsContainer, pos: 'beforebegin' };
+    }
+    const headings = [...document.querySelectorAll('h1, h2, h3')];
+    for (const h of headings) {
+      const txt = (h.textContent || '').trim();
+      if (/^posts\b/i.test(txt) || /^作品\b/.test(txt)) {
+        return { el: h, pos: 'afterend' };
+      }
+    }
+    return { el: document.querySelector('#content, main') || document.body, pos: 'afterbegin' };
+  };
+
   let danbooruMasonryBrowser = null;
 
   const initDanbooruEnhancements = () => {
     injectBaseStyles(true);
     if (!danbooruMasonryBrowser) danbooruMasonryBrowser = new MasonryBrowser();
-    if (!document.getElementById('yd-db-masonry-launcher')) {
-      const launcher = document.createElement('button');
-      launcher.id = 'yd-db-masonry-launcher';
-      launcher.type = 'button';
-      launcher.textContent = '瀑布流浏览';
-      launcher.addEventListener('click', () => danbooruMasonryBrowser.open());
-      document.body.appendChild(launcher);
+
+    if (!document.getElementById('yd-db-preview-settings-panel')) {
+      const panel = document.createElement('div');
+      panel.id = 'yd-db-preview-settings-panel';
+      panel.innerHTML = '<section role="dialog" aria-modal="true" aria-label="Danbooru 预览设置">' +
+        '<header><strong><span class="yd-settings-site-icon yd-site-danbooru">D</span> Danbooru · 预览设置</strong><button type="button" data-close aria-label="关闭">×</button></header>' +
+        '<div class="yd-db-preview-setting-row"><label for="yd-db-preview-zoom">预览浮窗窗口倍数（基准 380×460）</label><output>1.0×</output></div>' +
+        '<input id="yd-db-preview-zoom" type="range" min="1" max="4" step="0.25">' +
+        '<p>拖动滑块调整悬停预览外框窗口倍数（1× 为 380×460），加载大图时窗口外框尺寸保持恒定。</p>' +
+        '<footer><button type="button" data-reset>恢复默认</button><button type="button" data-close>完成</button></footer></section>';
+      document.body.appendChild(panel);
+      const range = panel.querySelector('input'), output = panel.querySelector('output');
+      const sync = (value) => {
+        const safe = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
+        writeJson(STORAGE_KEYS.previewZoom, safe);
+        range.value = String(safe);
+        output.textContent = safe.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '×';
+      };
+      sync(readJson(STORAGE_KEYS.previewZoom, 1));
+      panel.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', () => panel.classList.remove('is-open')));
+      panel.addEventListener('click', (event) => { if (event.target === panel) panel.classList.remove('is-open'); });
+      panel.querySelector('[data-reset]').addEventListener('click', () => sync(1));
+      range.addEventListener('input', () => sync(range.value));
+      document.addEventListener('keydown', (event) => { if (event.key === 'Escape') panel.classList.remove('is-open'); });
     }
+
+    if (!document.getElementById('yd-db-toolbar')) {
+      const toolbar = document.createElement('div');
+      toolbar.id = 'yd-db-toolbar';
+      toolbar.className = 'yd-capsule';
+      toolbar.innerHTML = `
+        <span class="yd-grip">⋮⋮</span>
+        ${getSiteBadgeHtml(true)}
+        <select id="yd-db-left-select" class="yd-select" title="切换左侧边栏显示">
+          <option value="true">显示左侧边栏</option>
+          <option value="false">隐藏左侧边栏</option>
+        </select>
+        <div class="yd-filter-wrap" data-role="classic-rating-filter">
+          <button type="button" class="yd-filter-mode" data-action="rating-mode" title="点击切换年龄分级 / 原生分级">年龄分级</button>
+          <div class="yd-filter-items" data-role="rating-filter-items"></div>
+        </div>
+        <label class="yd-toolbar-zoom" title="调整普通模式下作品预览的显示尺寸">
+          <span>预览查看尺寸</span>
+          <input id="yd-db-hd-range" type="range" min="1" max="3" step="0.25" aria-label="预览查看尺寸">
+          <output id="yd-db-hd-value">1.0×</output>
+        </label>
+        <button id="yd-db-preview-settings" class="yd-settings-btn" type="button">预览浮窗倍数</button>
+        <button id="yd-db-masonry-launcher" class="yd-btn-accent" type="button">瀑布流模式</button>
+      `;
+      const anchor = findDanbooruPostsSectionAnchor();
+      if (anchor?.el && anchor.el.parentNode) {
+        if (anchor.pos === 'afterbegin') {
+          anchor.el.prepend(toolbar);
+        } else {
+          anchor.el.insertAdjacentElement(anchor.pos, toolbar);
+        }
+      } else {
+        document.body.prepend(toolbar);
+      }
+      const dbLeftSel = toolbar.querySelector('#yd-db-left-select');
+      const applyDbLeft = (show) => {
+        writeJson(STORAGE_KEYS.leftBar, Boolean(show));
+        const sb = document.querySelector('#sidebar, aside#sidebar');
+        if (sb) sb.style.display = show ? '' : 'none';
+      };
+      const initDbLeft = readJson(STORAGE_KEYS.leftBar, true);
+      if (dbLeftSel) {
+        dbLeftSel.value = String(Boolean(initDbLeft));
+        dbLeftSel.addEventListener('change', () => applyDbLeft(dbLeftSel.value === 'true'));
+      }
+      applyDbLeft(initDbLeft);
+
+      const dbHdRange = toolbar.querySelector('#yd-db-hd-range');
+      const dbHdValue = toolbar.querySelector('#yd-db-hd-value');
+      const applyDbHd = (val) => {
+        const safe = Math.max(1, Math.min(3, Math.round(Number(val || 1) * 4) / 4));
+        writeJson(STORAGE_KEYS.imageHD, safe);
+        if (dbHdRange) dbHdRange.value = String(safe);
+        if (dbHdValue) dbHdValue.textContent = `${safe.toFixed(2).replace(/0$/, '').replace(/\.$/, '')}×`;
+        document.querySelectorAll('article.post-preview, .post-preview').forEach((card) => {
+          card.style.zoom = safe === 1 ? '' : String(safe);
+        });
+      };
+      const initDbHd = Math.min(3, Math.max(1, Number(readJson(STORAGE_KEYS.imageHD, 1)) || 1));
+      if (dbHdRange) dbHdRange.addEventListener('input', () => applyDbHd(dbHdRange.value));
+      applyDbHd(initDbHd);
+
+      bindRatingFilterControl(toolbar.querySelector('[data-role="classic-rating-filter"]'), true);
+      toolbar.querySelector('#yd-db-preview-settings')?.addEventListener('click', () => {
+        document.getElementById('yd-db-preview-settings-panel')?.classList.add('is-open');
+      });
+      toolbar.querySelector('#yd-db-masonry-launcher')?.addEventListener('click', () => {
+        danbooruMasonryBrowser.open();
+      });
+    }
+
     if (!document.getElementById('yd-db-style')) {
       const style = document.createElement('style');
       style.id = 'yd-db-style';
       style.textContent = `
 :root { --yd-accent:#5799dc; --yd-accent-hover:#3d83ca; --yd-border:rgba(87,153,220,.30); }
 .yd-db-card-tools, #yd-db-post-downloads { --yd-accent: #5799dc; --yd-border: rgba(87,153,220,.30); --yd-surface: rgba(28,28,32,.94); --yd-text: #f4f4f5; --yd-muted: #a1a1aa; }
-#yd-db-masonry-launcher { position: fixed; right: 22px; bottom: 22px; z-index: 2147482000; min-height: 38px; padding: 0 15px; border: 1px solid rgba(87,153,220,.5); border-radius: 9px; background: rgba(28,28,32,.96); color: #f4f4f5; font: 12px system-ui,sans-serif; box-shadow: 0 4px 18px rgba(0,0,0,.28); cursor: pointer; }
-#yd-db-masonry-launcher:hover { border-color: #ee8888; color: #ee8888; }
+#yd-db-toolbar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 12px; }
+#yd-db-toolbar .yd-toolbar-zoom { display:inline-flex; align-items:center; gap:7px; color:var(--yd-text,#f4f4f5); font-size:12px; white-space:nowrap; }
+#yd-db-toolbar .yd-toolbar-zoom input { width:84px; accent-color:#5799dc; cursor:pointer; }
+#yd-db-toolbar .yd-toolbar-zoom output { min-width:34px; color:#5799dc; font-variant-numeric:tabular-nums; font-weight:700; }
 .yd-db-masonry-card-tools { position: absolute; z-index: 4; right: 6px; bottom: 6px; display: flex; gap: 5px; opacity: .98; }
 .yd-db-masonry-card-tools button { min-height: 27px; padding: 0 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: rgba(24,24,27,.94); color: #f4f4f5; font: 11px system-ui,sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .yd-db-masonry-card-tools button:hover { border-color: #ee8888; color: #ee8888; }
 .yd-db-masonry-card-tools button.yd-btn-accent { background: #ee8888; color: #18181b; border-color: transparent; font-weight: 700; }
 .yd-db-masonry-card-tools button:disabled { opacity: .6; cursor: wait; }
 .yd-db-card { position: relative !important; }
-.yd-db-card-tools { position: absolute; z-index: 30; right: 6px; bottom: 6px; display: flex; gap: 5px; opacity: .97; }
-.yd-db-card-tools button { min-height: 27px; padding: 0 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px; background: rgba(24,24,27,.94); color: #f4f4f5; font: 11px system-ui,sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); transition: border-color .15s ease, color .15s ease, background .15s ease; }
-.yd-db-card-tools button:hover { border-color: #ee8888; color: #ee8888; }
-.yd-db-card-tools button.yd-btn-accent { background: #ee8888; color: #18181b; border-color: transparent; font-weight: 700; }
+.yd-db-card-tools { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; display: flex; align-items: stretch; gap: 0; width: 100%; border-radius: 0 0 8px 8px; overflow: hidden; background: rgba(24,24,27,.95); border-top: 1px solid var(--yd-border); box-shadow: 0 -2px 10px rgba(0,0,0,.28); opacity: 0; pointer-events: none; transition: opacity .16s ease; }
+.yd-db-card:hover .yd-db-card-tools,
+.yd-db-card:focus-within .yd-db-card-tools,
+.yd-db-card-tools:hover,
+.yd-db-card-tools:focus-within { opacity: 1; pointer-events: auto; }
+.yd-db-card-tools button { flex: 1 1 0; min-width: 0; min-height: 28px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-right: 1px solid rgba(255,255,255,.12); border-radius: 0; background: transparent; color: var(--yd-text); font: 11px system-ui,sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .15s ease, color .15s ease; }
+.yd-db-card-tools button:last-child { border-right: 0; }
+.yd-db-card-tools button:hover,
+.yd-db-card-tools button:focus-visible { background: rgba(87,153,220,.22); color: #fff; outline: none; }
+.yd-db-card-tools button.yd-btn-accent { background: var(--yd-accent); color: #18181b; font-weight: 700; }
+.yd-db-card-tools button.yd-btn-accent:hover,
+.yd-db-card-tools button.yd-btn-accent:focus-visible { background: var(--yd-accent-hover); color: #fff; }
 #yd-db-post-downloads { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--yd-border); border-radius: 9px; background: var(--yd-surface); color: var(--yd-text); font: 12px system-ui,sans-serif; }
 #yd-db-post-downloads .yd-post-download-status { flex-basis: 100%; color: var(--yd-muted); font-size: 11px; }
 #yd-db-post-downloads button { min-height: 30px; padding: 0 11px; border: 1px solid rgba(255,255,255,.16); border-radius: 7px; background: rgba(255,255,255,.07); color: var(--yd-text); font: inherit; cursor: pointer; }
@@ -2758,10 +3007,8 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 @keyframes yd-download-spin { to { transform: rotate(360deg); } }
 .yd-download-done { border-color: #58b889 !important; }
 .yd-download-error { border-color: #d96b6b !important; color: #ff9292 !important; }
-@media (hover: none) { .yd-db-card-tools { right: 4px; bottom: 4px; } .yd-db-card-tools button { min-height: 30px; } }
+@media (hover: none) { .yd-db-card-tools { opacity: 1; pointer-events: auto; } .yd-db-card-tools button { min-height: 30px; } }
 
-#yd-db-preview-settings { position:fixed; right:150px; bottom:22px; z-index:2147482000; min-height:38px; padding:0 12px; display:inline-flex; align-items:center; gap:7px; border:1px solid rgba(87,153,220,.5); border-radius:9px; background:rgba(28,28,32,.96); color:#f4f4f5; font:12px system-ui,sans-serif; box-shadow:0 4px 18px rgba(0,0,0,.28); cursor:pointer; }
-#yd-db-preview-settings:hover { border-color:#5799dc; color:#8fc2f2; }
 #yd-db-preview-settings-panel { position:fixed; inset:0; z-index:2147483200; display:none; align-items:center; justify-content:center; padding:18px; background:rgba(0,0,0,.62); backdrop-filter:blur(3px); }
 #yd-db-preview-settings-panel.is-open { display:flex; }
 #yd-db-preview-settings-panel section { width:min(360px,calc(100vw - 36px)); padding:18px; border:1px solid rgba(87,153,220,.34); border-radius:14px; background:#222227; color:#f3f4f6; box-shadow:0 18px 55px rgba(0,0,0,.55); font:12px system-ui,sans-serif; }
@@ -2776,13 +3023,25 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 #yd-db-preview-settings-panel footer { justify-content:flex-end; margin-top:16px; }
 #yd-db-preview-settings-panel footer button { min-height:28px; padding:0 12px; border:1px solid rgba(255,255,255,.14); border-radius:999px; background:#2a2a31; color:#f3f4f6; cursor:pointer; }
 #yd-db-preview-settings-panel footer button:last-child { border:0; background:#5799dc; color:#18181b; font-weight:700; }
+.ui-tooltip,
+[role="tooltip"],
+.post-tooltip,
+.tag-tooltip,
+[data-post-tooltip],
+[data-tag-tooltip],
+.js-post-tooltip,
+.js-tag-tooltip {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
       `;
       document.head.appendChild(style);
     }
     initDanbooruDetailDownloads();
     scanDanbooruCards();
     initHoverPreview();
-    initDanbooruPreviewSettings();
     let scheduled = false;
     const observer = new MutationObserver(() => {
       if (scheduled) return;
@@ -2791,8 +3050,19 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         scheduled = false;
         scanDanbooruCards();
         initDanbooruDetailDownloads();
+        applyClassicRatingFilter(true);
       });
     });
+    const blockTooltipEvent = (event) => {
+      if (event.target?.closest?.('.ui-tooltip, [role="tooltip"], .post-tooltip, .tag-tooltip')) {
+        event.stopImmediatePropagation();
+      }
+      if (event.target?.matches?.('[title], [data-title], [data-tooltip], [data-post-tooltip], [data-tag-tooltip]')) {
+        stripDanbooruTooltips(event.target.parentElement || document);
+      }
+    };
+    document.addEventListener('pointerenter', blockTooltipEvent, true);
+    document.addEventListener('mouseover', blockTooltipEvent, true);
     observer.observe(document.body, { childList: true, subtree: true });
   };
 
@@ -2854,6 +3124,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
     const browser = new MasonryBrowser();
     injectBaseStyles();
+    document.querySelectorAll('#post-list-posts > li, #post-list-posts a.thumb, #post-list-posts img.preview').forEach((el) => {
+      if (el.hasAttribute('title')) {
+        el.setAttribute('data-yd-orig-title', el.getAttribute('title'));
+        el.removeAttribute('title');
+      }
+    });
     bindClassicHotkeys(() => browser.isOpen);
     initClassicToolbar(() => browser.open());
     initHoverPreview();
