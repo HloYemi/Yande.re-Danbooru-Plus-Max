@@ -4,7 +4,7 @@
 面向 Yande.re、Konachan、Danbooru 的浏览增强脚本。
 
 ### 安装
-[![Install](https://img.shields.io/badge/Install-Userscript-blue?style=for-the-badge&logo=tampermonkey)](https://github.com/HloYemi/Yandre-DanBooru-/blob/main/Yande.re%20%26%20Danbooru%20Plus%20Max.user.js)
+[![Install](https://img.shields.io/badge/Install-Userscript-blue?style=for-the-badge&logo=tampermonkey)](https://github.com/HloYemi/Yandre-DanBooru-/raw/refs/heads/main/Yande.re%20&%20Danbooru%20Plus%20Max.user.js)
 
 ### 功能特性
 - **瀑布流浏览**：多列布局、懒加载、独立浏览窗口。
