@@ -5,6 +5,7 @@
 
 ### 安装
 [![Install](https://img.shields.io/badge/Install-Userscript-blue?style=for-the-badge&logo=tampermonkey)](https://github.com/HloYemi/Yandre-DanBooru-/raw/refs/heads/main/Yande.re%20&%20Danbooru%20Plus%20Max.user.js)
+[![Sleazy Fork Stats](https://img.shields.io/badge/日安装量_0_|_总安装量_0_|_浏览量_未公开-222227?style=flat-square)](https://sleazyfork.org/zh-CN/scripts/610483-yande-re-danbooru-plus-max)
 
 ### 功能特性
 - **瀑布流浏览**：多列布局、懒加载、独立浏览窗口。
