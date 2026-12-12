@@ -62,3 +62,10 @@ Danbooru瀑布流模式：
 - [@Reginae Singtiu](https://sleazyfork.org/zh-CN/scripts/584749-yande%E7%80%91%E5%B8%83%E6%B5%81%E5%A2%9E%E5%BC%BA%E8%84%9A%E6%9C%AC)
 
 (停止开发，暂无灵感。)
+
+### 出于安全考虑，TAG_MAP使用了混淆。
+TAG_MAP 采用的是多步字符映射 + 字符串反转 + Base64 + UTF-8 JSON的组合编码混淆（本质是可逆编码/轻度混淆，并非加密）。
+
+还原流程（编码顺序的逆过程）拼接分块：将 TAG_MAP_CHUNKS 数组中的字符串按顺序拼接成完整字符串 raw。自定义字母表替换：用 rot 到 std 的映射表逐字符替换 raw（大小写字母整体向后平移 13 位，数字 0-9 整体向后平移 5 位并循环），得到反转后的 Base64 字符串 b64Rev。字符串反转：将 b64Rev 逆序排列，还原为标准 Base64 字符串 b64。Base64 解码与 UTF-8 解析：通过 atob 解码为字节序列，再用 TextDecoder('utf-8') 转成文本并 JSON.parse(...) 得到原始标签词典对象。
+
+正向生成词典字符串的做法如果要把新的标签字典编码回 TAG_MAP_CHUNKS 格式，只需按反方向走一遍：JSON.stringify(tagObj) → 转为 UTF-8 字节后 btoa 得到标准 Base64。将 Base64 字符串整体反转（.split('').reverse().join('')）。按 std → rot 的映射表替换字符。按固定长度（如每行约 256 个字符）切分成数组元素写入 TAG_MAP_CHUNKS。
