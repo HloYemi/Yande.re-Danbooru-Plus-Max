@@ -9,11 +9,8 @@
 ### 功能特性
 - **瀑布流浏览**：多列布局、懒加载、独立浏览窗口。
 - **高清预览**：低清预览渐进替换高清图，支持轻度模糊控制。
-- **灯箱交互**：滚轮缩放、鼠标拖动平移。
+- **悬停预览**：见画廊。
 - **图片下载**：支持大图与原图下载，提供状态反馈。
-- **智能命名**：自动识别作品 ID、画师及标签，生成规范文件名。
-- **Danbooru 增强**：支持作品列表、详情页、IQDB 相似图的下载与瀑布流浏览。
-- **界面优化**：统一暗色风格，简洁紧凑。
 
 ### 支持站点
 - Yande.re
@@ -43,7 +40,18 @@
 </details>
 
 ### 画廊
+年龄分级，点击原生分级/年龄分级可切换分级套。
+<img width="714" height="50" alt="屏幕截图(593)" src="https://github.com/user-attachments/assets/fbfbcfcc-bf7b-454d-99cd-511f8839f1c8" />
+
+<img width="612" height="51" alt="屏幕截图(594)" src="https://github.com/user-attachments/assets/906e36d6-89d7-4f80-b9f4-ebbfd6679aa4" />
+
+悬停预览浮窗：
+<img width="619" height="608" alt="屏幕截图(595)" src="https://github.com/user-attachments/assets/e1ac2575-c0bf-4b0f-84c4-10af8e4010b9" />
+
+
 Yande.re瀑布流模式：
+<img width="1908" height="729" alt="屏幕截图(592)" src="https://github.com/user-attachments/assets/ec9adea9-fefa-468d-9974-fb093b58aaac" />
+
 <img width="1856" height="902" alt="屏幕截图(589)" src="https://github.com/user-attachments/assets/18370f46-7571-4ed4-9295-0b2a04afdeba" />
 
 Danbooru瀑布流模式：
@@ -53,4 +61,4 @@ Danbooru瀑布流模式：
 - [@zhzwz](https://github.com/zhzwz/yande-re-chinese-patch)
 - [@Reginae Singtiu](https://sleazyfork.org/zh-CN/scripts/584749-yande%E7%80%91%E5%B8%83%E6%B5%81%E5%A2%9E%E5%BC%BA%E8%84%9A%E6%9C%AC)
 
-(仍在开发中，由GPT倾力制作。:] )
+(停止开发，暂无灵感。)
