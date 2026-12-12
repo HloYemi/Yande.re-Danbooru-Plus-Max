@@ -13,6 +13,7 @@
 // @match        https://konachan.net/*
 // @exclude      https://konachan.net/forum/*
 // @grant        GM_download
+// @namespace https://greasyfork.org/users/1539767
 // ==/UserScript==
 
 (function () {
