@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Yande.re & Danbooru Plus Max
-// @version      2026.12.12
+// @name         Yande.re, Konachan & Danbooru Plus Max
+// @version      2026.12.16-1534
 // @author       HloYemi
-// @description  Yande.re & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
+// @description  Yande.re、Konachan & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
 // @homepage     ~
 // @license      MIT
 // @match        https://yande.re/*
@@ -105,8 +105,8 @@
     const items = [...document.querySelectorAll('li.tag-type-artist')];
     const names = [];
     for (const item of items) {
-      const postTagLink = item.querySelector('a[href*="/post?tags="]');
-      const artistLink = item.querySelector('a[href*="/artist/show?name="]');
+      const postTagLink = item.querySelector('a[href*="/post?tags="], a[href*="/post/index?tags="]');
+      const artistLink = item.querySelector('a[href*="/artist/"]');
       let name = '';
       if (postTagLink) {
         try {
@@ -115,8 +115,16 @@
       }
       if (!name && artistLink) {
         try {
-          name = new URL(artistLink.href, location.origin).searchParams.get('name') || '';
+          const u = new URL(artistLink.href, location.origin);
+          name = u.searchParams.get('name') || decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
         } catch {}
+      }
+      if (!name) {
+        const anchors = [...item.querySelectorAll('a')];
+        const lastAnchor = anchors[anchors.length - 1];
+        if (lastAnchor) {
+          name = (lastAnchor.textContent || '').trim().replace(/^\[画师\]\s*/i, '').replace(/\s+/g, '_');
+        }
       }
       name = name.trim();
       if (name) names.push(name);
@@ -134,7 +142,7 @@
     if (direct && (Array.isArray(direct) ? direct.length : String(direct).trim())) {
       return (Array.isArray(direct) ? direct : String(direct).split(/\s+/)).filter(Boolean);
     }
-    if (!id || !/yande\.re$/i.test(location.hostname)) return [];
+    if (!id || !/(?:yande\.re|konachan\.(?:com|net))$/i.test(location.hostname)) return [];
     if (artistTagCache.has(id)) return artistTagCache.get(id);
 
     const request = (async () => {
@@ -143,12 +151,18 @@
         if (!response.ok) return [];
         const data = await response.json();
         const typedTags = data?.tags;
-        if (!typedTags || typeof typedTags !== 'object' || Array.isArray(typedTags)) return [];
+        if (!typedTags || typeof typedTags !== 'object' || Array.isArray(typedTags)) {
+          const fallbackResp = await fetch(`/post.json?tags=id:${id}`, { credentials: 'same-origin' });
+          if (!fallbackResp.ok) return [];
+          const fallbackData = await fallbackResp.json();
+          const p = Array.isArray(fallbackData) ? fallbackData[0] : (fallbackData?.posts?.[0] || null);
+          return p?.author ? [] : [];
+        }
         return Object.entries(typedTags)
           .filter(([, type]) => String(type).toLowerCase() === 'artist')
           .map(([tag]) => tag);
       } catch (error) {
-        console.warn('[Yande.re 中文增强] 获取画师分类失败：', error);
+        console.warn('[站点增强] 获取画师分类失败：', error);
         return [];
       }
     })();
@@ -160,7 +174,8 @@
     const { artists, tags } = splitPostTags(post, artistTags);
     const artistPart = artists.length ? `@${artists.join('_')}` : '';
     const tagPart = tags.map((tag) => `#${tag}`).join(' ');
-    return cleanFilenamePart(`yande.re ${post?.id || 'unknown'}${artistPart}${tagPart ? ` ${tagPart}` : ''}`);
+    const currentHost = String(location.hostname || '').trim();
+    return cleanFilenamePart(`${currentHost} ${post?.id || 'unknown'}${artistPart}${tagPart ? ` ${tagPart}` : ''}`);
   };
 
   const triggerDownload = (url, baseName) => new Promise((resolve, reject) => {
@@ -239,6 +254,52 @@
       /^https:\/\/i\.pximg\.net\/img-original\/img\/[\d/]{19}\/(\d+)_p\d+\.(jpg|png)$/i
     );
     return pxMatch ? `https://pixiv.net/artworks/${pxMatch[1]}` : source;
+  };
+
+  const resolvePostPageUrl = (post, fallbackIsDanbooru = false) => {
+    const rawCandidate = post?._postUrl || post?.post_url || post?.show_url || post?.page_url || '';
+    if (rawCandidate) {
+      try {
+        return new URL(rawCandidate, location.origin).href;
+      } catch {}
+    }
+    const id = post?.id;
+    if (!id) return '';
+    const host = post?._siteHost || location.hostname;
+    const origin = post?._siteOrigin || (host === location.hostname ? location.origin : `https://${host}`);
+    const isDb = typeof post?._isDanbooru === 'boolean'
+      ? post._isDanbooru
+      : (host === 'danbooru.donmai.us' || Boolean(fallbackIsDanbooru));
+    return isDb ? `${origin}/posts/${encodeURIComponent(id)}` : `${origin}/post/show/${encodeURIComponent(id)}`;
+  };
+
+  const inferPostSiteMetaFromCard = (card, fallbackIsDanbooru = false) => {
+    const link = card?.matches?.('a[href]')
+      ? card
+      : card?.querySelector?.('a[href*="/post/show/"], a[href*="/posts/"], a[href]');
+    const rawHref = link?.getAttribute?.('href') || '';
+    let resolvedUrl = '';
+    let siteHost = location.hostname;
+    let siteOrigin = location.origin;
+    if (rawHref) {
+      try {
+        const u = new URL(rawHref, location.origin);
+        resolvedUrl = u.href;
+        siteHost = u.hostname;
+        siteOrigin = u.origin;
+      } catch {}
+    }
+    const isForeignSite = Boolean(siteHost && siteHost !== location.hostname);
+    const isDanbooruPost = /danbooru\.donmai\.us$/i.test(siteHost)
+      || /\/posts\/\d+/.test(resolvedUrl)
+      || (!resolvedUrl && Boolean(fallbackIsDanbooru));
+    return {
+      postUrl: resolvedUrl,
+      siteHost,
+      siteOrigin,
+      isForeignSite,
+      isDanbooru: isDanbooruPost,
+    };
   };
 
   const injectBaseStyles = (masonryOnly = false) => {
@@ -559,19 +620,12 @@ div#paginator > div.pagination { line-height: 2rem; }
   display: block;
   background: #222;
   filter: blur(0);
-  transform: scale(1.03);
-  opacity: 0.9;
-  transition: filter 0.35s ease, transform 0.35s ease, opacity 0.35s ease;
-}
-@keyframes yd-skeleton-pulse {
-  0%, 100% { background-color: #222; }
-  50% { background-color: #383838; }
-}
-.yd-card-box img.yd-img-loading {
-  animation: yd-skeleton-pulse 1.5s infinite ease-in-out;
+  transform: scale(1.04);
+  opacity: 1;
+  transition: filter 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #yd-masonry-overlay.yd-light-blur .yd-card-box img:not(.yd-img-sharp) {
-  filter: blur(3px);
+  filter: blur(8px);
 }
 .yd-card-box img.yd-img-sharp {
   filter: blur(0);
@@ -626,13 +680,18 @@ div#paginator > div.pagination { line-height: 2rem; }
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
 }
 .yd-stage {
+  --yd-stage-w: 100%;
+  --yd-stage-h: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: min(420px, 52vh);
+  flex: 0 0 auto;
+  width: var(--yd-stage-w);
+  height: var(--yd-stage-h);
+  max-width: 100%;
   max-height: 76vh;
+  min-height: min(260px, 38vh);
+  margin: auto;
   overflow: hidden;
   border-radius: 8px;
   background: #111114;
@@ -643,8 +702,8 @@ div#paginator > div.pagination { line-height: 2rem; }
 .yd-stage img {
   max-width: 100%;
   max-height: 100%;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   display: block;
   user-select: none;
@@ -751,9 +810,11 @@ div#paginator > div.pagination { line-height: 2rem; }
 .yd-rating-mid { color:#e0ad58; background:rgba(224,173,88,.10); }
 .yd-rating-adult { color:#e07878; background:rgba(224,120,120,.10); }
 
-/* 悬停预览：无边框、铺满、跟随鼠标、不可进入、无操作栏 */
+/* 悬停预览：按样图/参考尺寸固定外框窗口，加载高清大图时窗口尺寸保持不变 */
 #yd-hover-preview {
   --yd-box-scale: 1;
+  --yd-hover-w: 380px;
+  --yd-hover-h: 460px;
   position: fixed;
   left: 0;
   top: 0;
@@ -766,8 +827,10 @@ div#paginator > div.pagination { line-height: 2rem; }
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  width: min(calc(380px * var(--yd-box-scale)), calc(100vw - 16px));
-  height: min(calc(460px * var(--yd-box-scale)), calc(100vh - 16px));
+  width: min(calc(var(--yd-hover-w) * var(--yd-box-scale)), calc(100vw - 16px));
+  height: min(calc(var(--yd-hover-h) * var(--yd-box-scale)), calc(100vh - 16px));
+  max-width: min(calc(380px * var(--yd-box-scale)), calc(100vw - 16px));
+  max-height: min(calc(460px * var(--yd-box-scale)), calc(100vh - 16px));
   box-sizing: border-box;
   overflow: hidden;
   will-change: transform;
@@ -777,9 +840,9 @@ div#paginator > div.pagination { line-height: 2rem; }
   display: block;
   width: 100%;
   height: 100%;
-  max-width: none;
-  max-height: none;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
   border: 0;
   border-radius: 0;
   user-select: none;
@@ -856,6 +919,130 @@ ${overlayStart >= 0 && badgeStart > overlayStart ? fullCss.slice(overlayStart, b
 ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 `;
     }
+    style.textContent += `
+/* 图片右上角“父/子”角标与父子分组流 */
+.yd-card-role-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 6;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #18181b;
+  background: var(--yd-accent);
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+}
+.yd-card-role-badge.is-child {
+  color: var(--yd-text);
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+/* 父子投稿分组流 */
+.yd-parent-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+.yd-parent-group {
+  border: 1px solid var(--yd-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 12px;
+}
+.yd-parent-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.yd-parent-group-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--yd-accent);
+}
+.yd-parent-group-meta {
+  font-size: 12px;
+  color: var(--yd-muted);
+}
+.yd-parent-group-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.yd-parent-group.is-collapsed .yd-parent-group-grid {
+  display: none;
+}
+.yd-parent-group-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+}
+.yd-parent-group-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  color: var(--yd-muted);
+}
+.yd-parent-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--yd-muted);
+  font-size: 13px;
+}
+.yd-masonry-group-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1.5px solid var(--yd-accent);
+  background: rgba(238, 136, 136, 0.04);
+}
+.yd-masonry-group-box.is-grouped-child {
+  border-color: rgba(87, 153, 220, 0.78);
+  background: rgba(87, 153, 220, 0.04);
+}
+.yd-card.is-parent-post {
+  border-color: var(--yd-accent);
+  box-shadow: 0 0 0 1px rgba(238, 136, 136, 0.35);
+}
+.yd-card-footnote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--yd-surface-elev);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+}
+.yd-card-footnote-role.is-parent {
+  color: var(--yd-accent);
+  font-weight: 700;
+}
+.yd-card-footnote-role.is-child {
+  color: var(--yd-text);
+}
+.yd-card-footnote-dims {
+  color: var(--yd-muted);
+  font-variant-numeric: tabular-nums;
+}
+`;
     document.head.appendChild(style);
   };
 
@@ -896,9 +1083,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
   const initHoverPreview = () => {
     if (document.getElementById('yd-hover-preview')) return;
     const isDanbooru = location.hostname === 'danbooru.donmai.us';
+    const isSimilarPage = !isDanbooru && /similar/i.test(location.pathname);
     const cardSelector = isDanbooru
       ? 'article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li'
-      : '#post-list-posts a.thumb';
+      : (isSimilarPage
+        ? '.similar-result, .similar-posts li, #similar-posts li, #post-list-posts li, #post-list-posts a.thumb'
+        : '#post-list-posts a.thumb');
     const preview = document.createElement('div');
     preview.id = 'yd-hover-preview';
     preview.innerHTML = '<img alt="悬浮大图预览">';
@@ -935,6 +1125,31 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       preview.style.transform = `translate3d(${Math.round(clampedLeft)}px, ${Math.round(clampedTop)}px, 0)`;
     };
 
+    const computeSampleWindowSize = (w, h, fallbackW = 380, fallbackH = 460) => {
+      const baseMaxW = 380;
+      const baseMaxH = 460;
+      const nw = Number(w) || 0;
+      const nh = Number(h) || 0;
+      if (nw > 0 && nh > 0) {
+        const scale = Math.min(baseMaxW / nw, baseMaxH / nh);
+        return {
+          width: Math.max(80, Math.round(nw * scale)),
+          height: Math.max(80, Math.round(nh * scale)),
+        };
+      }
+      return {
+        width: Math.max(80, Math.round(fallbackW || baseMaxW)),
+        height: Math.max(80, Math.round(fallbackH || baseMaxH)),
+      };
+    };
+
+    const lockHoverBoxDimensions = (w, h) => {
+      const dims = computeSampleWindowSize(w, h);
+      preview.style.setProperty('--yd-hover-w', `${dims.width}px`);
+      preview.style.setProperty('--yd-hover-h', `${dims.height}px`);
+      positionPreview();
+    };
+
     const applyBoxScale = (value = getPreviewZoom()) => {
       const scale = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
       preview.style.setProperty('--yd-box-scale', String(scale));
@@ -948,6 +1163,8 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       cancelUpgrade();
       preview.classList.remove('is-visible');
       preview.style.transform = '';
+      preview.style.removeProperty('--yd-hover-w');
+      preview.style.removeProperty('--yd-hover-h');
       image.removeAttribute('src');
       activeCard = null;
     };
@@ -957,13 +1174,22 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     };
 
     const findImage = (card) => {
+      if (!card) return null;
+      if (card.tagName === 'IMG') return card;
       if (card.matches('a.thumb')) return card.querySelector('img');
-      const link = card.matches('a[href*="/posts/"]') ? card : card.querySelector('a[href*="/posts/"]');
-      return link?.querySelector('img') || card.querySelector('img');
+      const thumbImg = card.querySelector('a.thumb img, img.preview, img');
+      return thumbImg || null;
     };
-    const getCardId = (card) => isDanbooru
-      ? getDanbooruPostId(card)
-      : (Number((card.getAttribute('href') || '').match(/\/post\/show\/(\d+)/)?.[1]) || 0);
+    const getCardId = (card) => {
+      if (isDanbooru) return getDanbooruPostId(card);
+      const link = card?.matches?.('a[href*="/post/show/"]')
+        ? card
+        : card?.querySelector?.('a[href*="/post/show/"]');
+      const hrefMatch = (link?.getAttribute?.('href') || card?.getAttribute?.('href') || '').match(/\/post\/show\/(\d+)/);
+      if (hrefMatch) return Number(hrefMatch[1]) || 0;
+      const textMatch = (card?.textContent || '').match(/Post\s*#?(\d+)/i);
+      return textMatch ? (Number(textMatch[1]) || 0) : 0;
+    };
     const fetchYandePost = async (id) => {
       const response = await fetch('/post.json?api_version=2&tags=id:' + id, { credentials: 'same-origin' });
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -971,20 +1197,32 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       return Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || data);
     };
     const upgradePreview = async (card, token) => {
+      const meta = inferPostSiteMetaFromCard(card, isDanbooru);
+      if (meta.isForeignSite) return;
       const id = getCardId(card);
       if (!id) return;
       try {
-        const post = isDanbooru ? await fetchDanbooruPost(id) : await fetchYandePost(id);
+        const post = meta.isDanbooru ? await fetchDanbooruPost(id) : await fetchYandePost(id);
         if (token !== requestToken || card !== activeCard || !post) return;
-        const sharpUrl = isDanbooru
-          ? (post.large_file_url || post.file_url || '')
-          : (post.sample_url || post.jpeg_url || post.file_url || '');
+        const sampleW = meta.isDanbooru
+          ? (post.large_file_width || post.preview_file_width || post.image_width)
+          : (post.sample_width || post.jpeg_width || post.width);
+        const sampleH = meta.isDanbooru
+          ? (post.large_file_height || post.preview_file_height || post.image_height)
+          : (post.sample_height || post.jpeg_height || post.height);
+        if (sampleW > 0 && sampleH > 0) {
+          lockHoverBoxDimensions(sampleW, sampleH);
+        }
+        const sharpUrl = meta.isDanbooru
+          ? (post.large_file_url || post.preview_file_url || post.file_url || '')
+          : (post.sample_url || post.preview_url || post.jpeg_url || post.file_url || '');
         if (!sharpUrl || sharpUrl === image.src) return;
         const sharpImage = new Image();
         sharpImage.decoding = 'async';
         sharpImage.onload = () => {
           if (token !== requestToken || card !== activeCard) return;
           image.src = sharpUrl;
+          positionPreview();
         };
         sharpImage.src = sharpUrl;
       } catch {}
@@ -1013,7 +1251,11 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       activeCard = card;
       pointerX = event.clientX;
       pointerY = event.clientY;
-      if (image.src !== fastUrl) image.src = fastUrl;
+      const resMatch = (card.querySelector?.('.directlink-res')?.textContent || '').match(/(\d+)\s*[x×]\s*(\d+)/i);
+      const initW = Number(resMatch?.[1]) || Number(img.getAttribute('width')) || img.naturalWidth || 380;
+      const initH = Number(resMatch?.[2]) || Number(img.getAttribute('height')) || img.naturalHeight || 460;
+      lockHoverBoxDimensions(initW, initH);
+      image.src = fastUrl;
       preview.classList.add('is-visible');
       applyBoxScale();
       const token = requestToken;
@@ -1022,6 +1264,10 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
     document.addEventListener('mouseover', (event) => {
       let card = event.target.closest(cardSelector);
+      if (!card && !isDanbooru && isSimilarPage) {
+        const link = event.target.closest('a[href*="/post/show/"]');
+        if (link) card = link.closest('li, div.similar-result, article') || link;
+      }
       if (!card && isDanbooru) {
         const link = event.target.closest('a[href*="/posts/"]');
         if (link) card = link.closest('li, article, .post-preview') || link;
@@ -1085,7 +1331,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     settings.innerHTML = `
       <section class="yd-settings-card" role="dialog" aria-modal="true" aria-label="脚本设置">
         <div class="yd-settings-head">
-          <span class="yd-settings-title"><span class="yd-settings-site-icon yd-site-yande">Y</span> Yande.re · 预览设置</span>
+          <span class="yd-settings-title">${getSiteBadgeHtml(false)} ${location.hostname} · 预览设置</span>
           <button type="button" class="yd-settings-close" data-settings-close aria-label="关闭">×</button>
         </div>
         <div class="yd-settings-row">
@@ -1180,7 +1426,6 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     return { mode, ageState, nativeState };
   };
 
-
   const getRatingKeyByValue = (rating, isDanbooru) => {
     const r = String(rating || '').toLowerCase();
     if (isDanbooru) return ['g', 's', 'q', 'e'].includes(r) ? r : 'g';
@@ -1213,7 +1458,6 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       return `<button type="button" class="yd-filter-item ${state[key] ? 'is-active' : ''}" data-rating-key="${key}" data-tone="${tone}" aria-pressed="${Boolean(state[key])}">${label}</button>`;
     }).join('');
   };
-
 
   const yandeRatingCache = new Map();
 
@@ -1412,6 +1656,9 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.params = new URLSearchParams(location.search);
       const startPage = Math.max(1, Number(this.params.get('page')) || 1);
       this.params.set('page', String(startPage));
+      this.minLoadedPage = startPage;
+      this.maxLoadedPage = startPage;
+      this.prevLoading = false;
 
       const ratingPrefs = loadRatingStates(this.isDanbooru);
       this.ratingMode = ratingPrefs.mode;
@@ -1426,7 +1673,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.noMore = false;
       this.userScrolled = false;
       this.activeIndex = -1;
-      this.viewerVariantKey = 'original';
+      this.viewerVariantKey = 'sample';
 
       this.overlay = null;
       this.scrollArea = null;
@@ -1443,6 +1690,17 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.panY = 0;
       this.dockMeta = null;
       this.dockActions = null;
+
+      this.viewMode = 'normal';
+      this.relationGroups = [];
+      this.relationFlatPosts = [];
+      this.relationPostsMap = new Map();
+      this.relationFetching = false;
+      this.relationSignature = '';
+      this.groupsContainer = null;
+      this.viewModeSelect = null;
+      this.refreshRelationBtn = null;
+      this.lightboxList = null;
 
       this.observer = null;
       this.dwellObserver = null;
@@ -1493,11 +1751,11 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
 
     getCardUpgradeUrl(post) {
-      if (!post) return '';
+      if (!post || post._isForeignSite) return '';
       const thumbUrl = this.getThumbUrl(post);
       const sharpUrl = this.isDanbooru
-        ? (post.large_file_url || post.file_url || '')
-        : (post.sample_url || post.jpeg_url || post.file_url || '');
+        ? (post.large_file_url || post.preview_file_url || post.file_url || '')
+        : (post.sample_url || post.preview_url || post.jpeg_url || post.file_url || '');
       return sharpUrl && sharpUrl !== thumbUrl ? sharpUrl : '';
     }
 
@@ -1505,26 +1763,26 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       if (!post) return [];
       if (this.isDanbooru) {
         return [
+          { key: 'sample', label: '样图', url: post.large_file_url || post.preview_file_url || post.file_url, width: post.large_file_width || post.preview_file_width || post.image_width, height: post.large_file_height || post.preview_file_height || post.image_height, size: post.large_file_size || post.preview_file_size || post.file_size },
           { key: 'original', label: '原图', url: post.file_url, width: post.image_width, height: post.image_height, size: post.file_size },
-          { key: 'jpeg', label: 'JPEG', url: post.large_file_url || post.file_url, width: post.large_file_width, height: post.large_file_height, size: post.large_file_size || post.file_size },
-          { key: 'sample', label: '样图', url: post.preview_file_url, width: post.preview_file_width, height: post.preview_file_height, size: post.preview_file_size },
+          { key: 'jpeg', label: '预览', url: post.preview_file_url, width: post.preview_file_width, height: post.preview_file_height, size: post.preview_file_size },
         ];
       }
       return [
+        { key: 'sample', label: '样图', url: post.sample_url || post.jpeg_url || post.file_url, width: post.sample_width || post.jpeg_width || post.width, height: post.sample_height || post.jpeg_height || post.height, size: post.sample_file_size || post.jpeg_file_size || post.file_size },
         { key: 'original', label: '原图', url: post.file_url, width: post.width, height: post.height, size: post.file_size },
         { key: 'jpeg', label: 'JPEG', url: post.jpeg_url, width: post.jpeg_width, height: post.jpeg_height, size: post.jpeg_file_size },
-        { key: 'sample', label: '样图', url: post.sample_url, width: post.sample_width, height: post.sample_height, size: post.sample_file_size },
       ];
     }
 
     getInitialViewerVariantKey(post) {
       const variants = this.getPostVariants(post);
-      const orig = variants.find((v) => v.key === 'original' && v.url);
-      if (orig) return 'original';
+      const sample = variants.find((v) => v.key === 'sample' && v.url);
+      if (sample) return 'sample';
       const jpeg = variants.find((v) => v.key === 'jpeg' && v.url);
       if (jpeg) return 'jpeg';
-      const sample = variants.find((v) => v.key === 'sample' && v.url);
-      return sample ? 'sample' : 'original';
+      const orig = variants.find((v) => v.key === 'original' && v.url);
+      return orig ? 'original' : 'sample';
     }
 
     getViewerUrl(post, key = this.viewerVariantKey) {
@@ -1565,8 +1823,24 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           }
           img.removeAttribute('data-upgrade-src');
           img.dataset.upgradeState = 'done';
-          img.src = targetUrl;
-          img.classList.add('yd-img-sharp');
+          const applySharp = () => {
+            if (!img.isConnected || img.dataset.viewToken !== String(token)) return;
+            img.classList.add('yd-img-sharp');
+          };
+          if (typeof loader.decode === 'function') {
+            loader.decode().then(() => {
+              if (!img.isConnected || img.dataset.viewToken !== String(token)) return;
+              img.src = targetUrl;
+              requestAnimationFrame(applySharp);
+            }).catch(() => {
+              if (!img.isConnected || img.dataset.viewToken !== String(token)) return;
+              img.src = targetUrl;
+              requestAnimationFrame(applySharp);
+            });
+          } else {
+            img.src = targetUrl;
+            requestAnimationFrame(applySharp);
+          }
         };
         loader.onerror = () => {
           if (img.isConnected) img.classList.add('yd-img-sharp');
@@ -1595,20 +1869,27 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
             <button type="button" class="yd-filter-mode" data-action="rating-mode" title="点击切换年龄分级 / 原生分级">年龄分级</button>
             <div class="yd-filter-items" data-role="rating-filter-items"></div>
           </div>
+          <select class="yd-select yd-view-mode-select" data-role="view-mode" aria-label="浏览模式">
+            <option value="normal" selected>常规瀑布流</option>
+            <option value="parent-child">父子分组</option>
+          </select>
+          <button type="button" class="yd-btn-ghost" data-action="load-prev-page" title="向上加载更早/前一页内容">加载上一页</button>
+          <button type="button" class="yd-btn-ghost" data-action="refresh-relations" title="重新补全并刷新父子投稿分组">刷新父子组</button>
           <select class="yd-select" data-role="cols" aria-label="列数">
             ${[2, 3, 4, 5, 6, 8, 10, 12]
               .map((n) => `<option value="${n}">${n}列</option>`)
               .join('')}
           </select>
-          <label class="yd-blur-toggle" title="先加载缩略图，停留后按需加载清晰图">
+          <label class="yd-blur-toggle" title="先加载缩略图，停留后按需加载样图">
             <input type="checkbox" data-role="light-blur">
             <span>模糊加载</span>
           </label>
           <span class="yd-spacer"></span>
-          <span class="yd-ver">v3.4.9</span>
+          <span class="yd-ver">v3.5.0</span>
         </div>
         <div class="yd-masonry-scroll" data-role="scroll">
           <div class="yd-masonry-grid" data-role="grid"></div>
+          <div class="yd-parent-groups" data-role="groups" style="display:none;"></div>
           <div class="yd-load-footer" data-role="footer">向下滚动加载更多</div>
         </div>
         <div class="yd-lightbox" data-role="lightbox">
@@ -1708,10 +1989,13 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.overlay = overlay;
       this.scrollArea = overlay.querySelector('[data-role="scroll"]');
       this.gridEl = overlay.querySelector('[data-role="grid"]');
+      this.groupsContainer = overlay.querySelector('[data-role="groups"]');
       this.footerEl = overlay.querySelector('[data-role="footer"]');
       this.statEl = overlay.querySelector('[data-role="stat"]');
       this.ratingModeBtn = overlay.querySelector('[data-action="rating-mode"]');
       this.ratingFilterItems = overlay.querySelector('[data-role="rating-filter-items"]');
+      this.viewModeSelect = overlay.querySelector('[data-role="view-mode"]');
+      this.refreshRelationBtn = overlay.querySelector('[data-action="refresh-relations"]');
       this.colSelect = overlay.querySelector('[data-role="cols"]');
       this.lightBlurToggle = overlay.querySelector('[data-role="light-blur"]');
       this.lightBlurToggle.checked = this.lightBlur;
@@ -1752,6 +2036,22 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         this.syncFilterButtons();
         this.renderGrid();
       });
+      this.viewModeSelect.value = this.viewMode;
+      this.viewModeSelect.addEventListener('change', async () => {
+        this.viewMode = this.viewModeSelect.value === 'parent-child' ? 'parent-child' : 'normal';
+        if (this.viewMode === 'parent-child') {
+          await this.ensureParentChildGroups(false);
+        }
+        this.renderGrid(false);
+      });
+      this.prevPageBtn = overlay.querySelector('[data-action="load-prev-page"]');
+      this.prevPageBtn?.addEventListener('click', () => {
+        this.fetchPrevPage();
+      });
+      this.refreshRelationBtn?.addEventListener('click', async () => {
+        await this.ensureParentChildGroups(true);
+        this.renderGrid();
+      });
       this.colSelect.addEventListener('change', () => {
         this.colsCount = Math.max(2, Math.min(12, Number(this.colSelect.value) || 5));
         writeJson(STORAGE_KEYS.cols, this.colsCount);
@@ -1764,18 +2064,50 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       }, { root: this.scrollArea, rootMargin: '900px 0px' });
       this.loadObserver.observe(this.footerEl);
 
-      this.gridEl.addEventListener('click', (e) => {
-        const card = e.target.closest('.yd-card[data-post-index]');
-        if (!card || !this.gridEl.contains(card)) return;
-        this.openLightbox(Number(card.dataset.postIndex));
-      });
-      this.gridEl.addEventListener('auxclick', (e) => {
-        if (e.button !== 1) return;
-        const card = e.target.closest('.yd-card[data-post-id]');
-        if (!card || !this.gridEl.contains(card)) return;
-        e.preventDefault();
-        window.open(`/post/show/${encodeURIComponent(card.dataset.postId)}`, '_blank', 'noopener,noreferrer');
-      });
+      const resolveCardIndex = (card, useRelationList) => {
+        const rawIdx = Number(card.dataset.postIndex);
+        const postId = Number(card.dataset.postId);
+        const siteHost = card.dataset.siteHost || '';
+        const list = useRelationList ? this.relationFlatPosts : this.posts;
+        if (Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < list.length) {
+          const candidate = list[rawIdx];
+          if (!postId || (Number(candidate?.id) === postId && (!siteHost || !candidate?._siteHost || candidate._siteHost === siteHost))) {
+            return rawIdx;
+          }
+        }
+        if (postId) {
+          const matchedIdx = list.findIndex((item) => (
+            Number(item?.id) === postId
+            && (!siteHost || !item?._siteHost || item._siteHost === siteHost)
+          ));
+          if (matchedIdx >= 0) return matchedIdx;
+        }
+        return Number.isInteger(rawIdx) ? rawIdx : -1;
+      };
+
+      const bindCardClick = (container, useRelationList) => {
+        container.addEventListener('click', (e) => {
+          const card = e.target.closest('.yd-card[data-post-index], .yd-card[data-post-id]');
+          if (!card || !container.contains(card)) return;
+          const targetList = useRelationList ? this.relationFlatPosts : this.posts;
+          const resolvedIdx = resolveCardIndex(card, useRelationList);
+          if (resolvedIdx < 0 || resolvedIdx >= targetList.length) return;
+          this.openLightbox(resolvedIdx, targetList);
+        });
+        container.addEventListener('auxclick', (e) => {
+          if (e.button !== 1) return;
+          const card = e.target.closest('.yd-card[data-post-id]');
+          if (!card || !container.contains(card)) return;
+          e.preventDefault();
+          const targetList = useRelationList ? this.relationFlatPosts : this.posts;
+          const resolvedIdx = resolveCardIndex(card, useRelationList);
+          const clickedPost = resolvedIdx >= 0 ? targetList[resolvedIdx] : null;
+          const showPath = this.getPostPageUrl(clickedPost) || (this.isDanbooru ? `/posts/${encodeURIComponent(card.dataset.postId)}` : `/post/show/${encodeURIComponent(card.dataset.postId)}`);
+          window.open(showPath, '_blank', 'noopener,noreferrer');
+        });
+      };
+      bindCardClick(this.gridEl, false);
+      bindCardClick(this.groupsContainer, true);
 
       this.lightbox.addEventListener('click', (e) => {
         if (e.target === this.lightbox) this.closeLightbox();
@@ -1864,6 +2196,19 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this._renderedCount = 0;
     }
 
+    updatePrevPageButton() {
+      if (!this.prevPageBtn) return;
+      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
+      const canPrev = !isSimilarPage && this.minLoadedPage > 1;
+      this.prevPageBtn.disabled = !canPrev || this.prevLoading;
+      this.prevPageBtn.title = canPrev
+        ? `加载第 ${this.minLoadedPage - 1} 页内容`
+        : '已是第 1 页，没有更早页面';
+      this.prevPageBtn.textContent = this.prevLoading
+        ? '加载上一页…'
+        : (canPrev ? `加载上一页 (P${this.minLoadedPage - 1})` : '已到第 1 页');
+    }
+
     syncFilterButtons() {
       if (!this.ratingModeBtn || !this.ratingFilterItems) return;
       this.ratingModeBtn.textContent = this.ratingMode === 'age' ? '年龄分级' : '原生分级';
@@ -1881,23 +2226,30 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
     async open() {
       this.buildDom();
+      const savedMode = this.viewMode === 'parent-child' ? 'parent-child' : 'normal';
+      this.viewMode = savedMode;
+      if (this.viewModeSelect) this.viewModeSelect.value = savedMode;
+      if (this.refreshRelationBtn) this.refreshRelationBtn.style.display = '';
       const prefs = loadRatingStates(this.isDanbooru);
       this.ratingMode = prefs.mode;
       this.ratingAgeState = { ...prefs.ageState };
       this.ratingNativeState = { ...prefs.nativeState };
       this.syncFilterButtons();
-      this.renderGrid(false);
       this.isOpen = true;
       document.body.classList.add('yd-browse-lock');
       this.overlay.classList.add('is-open');
+      const curP = Math.max(1, Number(this.params.get('page')) || 1);
       if (this.posts.length === 0) {
+        this.minLoadedPage = curP;
+        this.maxLoadedPage = curP;
         await this.fetchPage(true);
-      } else {
-        this.renderGrid(false);
-        if (this.loadObserver && this.footerEl) {
-          this.loadObserver.unobserve(this.footerEl);
-          this.loadObserver.observe(this.footerEl);
-        }
+      }
+      this.updatePrevPageButton();
+      await this.ensureParentChildGroups(false);
+      this.renderGrid(false);
+      if (this.loadObserver && this.footerEl) {
+        this.loadObserver.unobserve(this.footerEl);
+        this.loadObserver.observe(this.footerEl);
       }
     }
 
@@ -1923,17 +2275,91 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       this.overlay.classList.remove('is-open');
     }
 
+    getPostPageUrl(post) {
+      return resolvePostPageUrl(post, this.isDanbooru);
+    }
+
+    getPostUniqueKey(post) {
+      const meta = inferPostSiteMetaFromCard(null, this.isDanbooru);
+      const host = post?._siteHost || meta.siteHost || location.hostname;
+      return `${host}#${post?.id ?? ''}`;
+    }
+
+    extractDomFallbackPosts() {
+      const results = [];
+      const seenKeys = new Set();
+      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
+
+      const pushCardItem = (card, rawId) => {
+        const img = card.querySelector('a.thumb img, img.preview, img') || (card.tagName === 'IMG' ? card : null);
+        const thumb = img?.currentSrc || img?.src || img?.getAttribute('data-src') || '';
+        const siteMeta = inferPostSiteMetaFromCard(card, this.isDanbooru);
+        const id = Number(rawId) || Number((siteMeta.postUrl.match(/\/(?:post\/show|posts)\/(\d+)/)?.[1])) || (results.length + 1);
+        const uniqueKey = `${siteMeta.siteHost || location.hostname}#${id}`;
+        if (seenKeys.has(uniqueKey) || this.seenIds.has(uniqueKey) || (!siteMeta.isForeignSite && this.seenIds.has(id))) return;
+        seenKeys.add(uniqueKey);
+
+        const directHref = card.querySelector('a.directlink')?.getAttribute('href') || '';
+        const resMatch = (card.querySelector('.directlink-res')?.textContent || '').match(/(\d+)\s*[x×]\s*(\d+)/i);
+        const rating = extractDomRating(card) || (siteMeta.isDanbooru ? 'g' : 's');
+
+        results.push({
+          id,
+          _uniqueKey: uniqueKey,
+          _postUrl: siteMeta.postUrl,
+          _siteHost: siteMeta.siteHost,
+          _siteOrigin: siteMeta.siteOrigin,
+          _isForeignSite: siteMeta.isForeignSite,
+          _isDanbooru: siteMeta.isDanbooru,
+          width: resMatch ? Number(resMatch[1]) : (Number(img?.getAttribute('width')) || 300),
+          height: resMatch ? Number(resMatch[2]) : (Number(img?.getAttribute('height')) || 400),
+          rating,
+          preview_url: thumb,
+          preview_file_url: thumb,
+          sample_url: thumb,
+          large_file_url: siteMeta.isForeignSite ? thumb : (directHref || thumb),
+          jpeg_url: siteMeta.isForeignSite ? thumb : (directHref || thumb),
+          file_url: siteMeta.isForeignSite ? thumb : (directHref || thumb),
+        });
+      };
+
+      if (this.isDanbooru) {
+        const cards = document.querySelectorAll('article.post-preview, .post-preview, .iqdb-result, #iqdb-results article, #iqdb-results li');
+        cards.forEach((card) => {
+          const id = getDanbooruPostId(card);
+          if (id || isSimilarPage) pushCardItem(card, id);
+        });
+        return results;
+      }
+
+      const selectors = isSimilarPage
+        ? '.similar-result, .similar-posts li, #similar-posts li, #post-list-posts > li, #post-list-posts li'
+        : '#post-list-posts > li';
+      const items = document.querySelectorAll(selectors);
+      items.forEach((li) => {
+        if (li.querySelector('li, .similar-result, .post-preview')) return;
+        const id = getYandePostIdFromCard(li) || getDanbooruPostId(li);
+        if (id || isSimilarPage) pushCardItem(li, id);
+      });
+      return results;
+    }
+
     async fetchPage(isInitial) {
       if (this.loading || this.noMore) return;
       this.loading = true;
       this.footerEl.textContent = '正在加载中...';
 
+      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
       const page = Math.max(1, Number(this.params.get('page')) || 1);
       this.params.set('page', String(page));
+      if (!this.params.get('tags')) {
+        const inputVal = (document.querySelector('#tags, input[name="tags"]')?.value || '').trim();
+        if (inputVal) this.params.set('tags', inputVal);
+      }
 
       try {
         let list;
-        if (this.isDanbooru && this.isDanbooruIqdb) {
+        if (isSimilarPage) {
           if (this.iqdbLoaded) {
             this.noMore = true;
             this.footerEl.textContent = '已显示当前相似图结果';
@@ -1941,11 +2367,23 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           }
           this.iqdbLoaded = true;
           this.footerEl.textContent = '正在整理相似图结果…';
-          const ids = [...new Set([...document.querySelectorAll('a[href*="/posts/"]')]
-            .map((a) => Number((a.getAttribute('href') || '').match(/\/posts\/(\d+)/)?.[1]))
-            .filter((id) => id > 0))];
-          const records = await Promise.all(ids.map((id) => fetchDanbooruPost(id).catch(() => null)));
-          list = records.filter(Boolean);
+          const domItems = this.extractDomFallbackPosts();
+          if (this.isDanbooru) {
+            list = await Promise.all(domItems.map(async (item) => {
+              if (item._isForeignSite || !item.id) return item;
+              const full = await fetchDanbooruPost(item.id).catch(() => null);
+              if (!full) return item;
+              return {
+                ...full,
+                _postUrl: item._postUrl || `${location.origin}/posts/${full.id}`,
+                _siteHost: item._siteHost,
+                _siteOrigin: item._siteOrigin,
+                _isDanbooru: true,
+              };
+            }));
+          } else {
+            list = domItems;
+          }
           this.noMore = true;
         } else {
           const apiParams = new URLSearchParams();
@@ -1955,32 +2393,58 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
             apiParams.set('limit', '100');
             apiParams.set('page', String(page));
           } else {
-            for (const [key, value] of this.params.entries()) apiParams.append(key, value);
+            for (const [key, value] of this.params.entries()) {
+              if (key === 'commit') continue;
+              apiParams.append(key, value);
+            }
+            if (!apiParams.has('api_version')) apiParams.set('api_version', '2');
           }
-          const apiPath = this.isDanbooru ? '/posts.json' : `${location.pathname}.json`;
+          let apiPath = this.isDanbooru ? '/posts.json' : `${location.pathname.replace(/\/post(?:\/index)?$/i, '/post').replace(/\/+$/, '') || '/post'}.json`;
+          if (!this.isDanbooru && /^\/post(?:\/index)?$/i.test(location.pathname)) {
+            apiPath = '/post.json';
+          }
           const apiUrl = `${location.origin}${apiPath}?${apiParams.toString()}`;
-          const res = await fetch(apiUrl, { credentials: 'same-origin' });
+          let res = await fetch(apiUrl, { credentials: 'same-origin' });
+          if (!res.ok && !this.isDanbooru && apiPath !== '/post.json') {
+            res = await fetch(`${location.origin}/post.json?${apiParams.toString()}`, { credentials: 'same-origin' });
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          list = await res.json();
+          const payload = await res.json();
+          list = Array.isArray(payload) ? payload : (Array.isArray(payload?.posts) ? payload.posts : []);
         }
+
+        if ((!Array.isArray(list) || list.length === 0) && isInitial && this.posts.length === 0) {
+          const domFallback = this.extractDomFallbackPosts();
+          if (domFallback.length > 0) {
+            list = domFallback;
+            this.noMore = true;
+          }
+        }
+
         let added = 0;
         if (Array.isArray(list) && list.length > 0) {
-          if (!isInitial) {
+          if (!isInitial && !isSimilarPage) {
             history.replaceState('', '', `${location.pathname}?${this.params.toString()}`);
           }
           for (let i = 0; i < list.length; i++) {
             const item = list[i];
-            if (!item || typeof item !== 'object' || this.seenIds.has(item.id)) continue;
+            if (!item || typeof item !== 'object') continue;
+            const uniqueKey = item._uniqueKey || `${item._siteHost || location.hostname}#${item.id}`;
+            if (this.seenIds.has(uniqueKey) || (!item._isForeignSite && this.seenIds.has(item.id))) continue;
+            this.seenIds.add(uniqueKey);
             this.seenIds.add(item.id);
             this.posts.push(item);
             added++;
           }
           this.params.set('page', String(page + 1));
-          this.footerEl.textContent = added > 0 ? '继续滚动以加载更多' : '没有更多内容';
+          this.footerEl.textContent = (!this.noMore && added > 0) ? '继续滚动以加载更多' : '没有更多内容';
           this.footerEl.onclick = null;
           this.footerEl.style.cursor = '';
           if (added === 0) this.noMore = true;
-          this.renderGrid(true);
+          if (this.viewMode === 'parent-child') {
+            await this.ensureParentChildGroups(false);
+          }
+          if (this.isOpen) this.renderGrid(true);
         } else {
           this.noMore = true;
           this.footerEl.textContent = '没有更多内容';
@@ -1988,6 +2452,23 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           this.footerEl.style.cursor = '';
         }
       } catch (err) {
+        if (isInitial && this.posts.length === 0) {
+          const domFallback = this.extractDomFallbackPosts();
+          if (domFallback.length > 0) {
+            for (const item of domFallback) {
+              const uniqueKey = item._uniqueKey || `${item._siteHost || location.hostname}#${item.id}`;
+              if (!this.seenIds.has(uniqueKey)) {
+                this.seenIds.add(uniqueKey);
+                this.seenIds.add(item.id);
+                this.posts.push(item);
+              }
+            }
+            this.noMore = true;
+            this.footerEl.textContent = '已显示当前页面搜索结果';
+            this.renderGrid(true);
+            return;
+          }
+        }
         console.warn('[Yande.re 中文增强·高性能瀑布流] 加载失败:', err);
         this.footerEl.textContent = '加载失败，点击重试';
         this.footerEl.style.cursor = 'pointer';
@@ -1998,6 +2479,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         };
       } finally {
         this.loading = false;
+        this.updatePrevPageButton();
         if (this.isOpen && !this.noMore) {
           requestAnimationFrame(() => {
             if (!this.isOpen || this.loading || this.noMore) return;
@@ -2006,6 +2488,74 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
             if (footerRect.top <= scrollRect.bottom + 900) this.fetchPage(false);
           });
         }
+      }
+    }
+
+    async fetchPrevPage() {
+      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
+      if (isSimilarPage || this.prevLoading || this.minLoadedPage <= 1) {
+        this.updatePrevPageButton();
+        return;
+      }
+      const targetPage = this.minLoadedPage - 1;
+      this.prevLoading = true;
+      this.updatePrevPageButton();
+      if (this.footerEl) this.footerEl.textContent = `正在加载第 ${targetPage} 页…`;
+      try {
+        const apiParams = new URLSearchParams();
+        if (this.isDanbooru) {
+          const tags = this.params.get('tags');
+          if (tags) apiParams.set('tags', tags);
+          apiParams.set('limit', '100');
+          apiParams.set('page', String(targetPage));
+        } else {
+          for (const [key, value] of this.params.entries()) {
+            if (key === 'commit') continue;
+            apiParams.append(key, value);
+          }
+          apiParams.set('page', String(targetPage));
+          if (!apiParams.has('api_version')) apiParams.set('api_version', '2');
+        }
+        let apiPath = this.isDanbooru ? '/posts.json' : `${location.pathname.replace(/\/post(?:\/index)?$/i, '/post').replace(/\/+$/, '') || '/post'}.json`;
+        if (!this.isDanbooru && /^\/post(?:\/index)?$/i.test(location.pathname)) {
+          apiPath = '/post.json';
+        }
+        const apiUrl = `${location.origin}${apiPath}?${apiParams.toString()}`;
+        let res = await fetch(apiUrl, { credentials: 'same-origin' });
+        if (!res.ok && !this.isDanbooru && apiPath !== '/post.json') {
+          res = await fetch(`${location.origin}/post.json?${apiParams.toString()}`, { credentials: 'same-origin' });
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const payload = await res.json();
+        const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.posts) ? payload.posts : []);
+        const prepended = [];
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const uniqueKey = item._uniqueKey || `${item._siteHost || location.hostname}#${item.id}`;
+          if (this.seenIds.has(uniqueKey) || (!item._isForeignSite && this.seenIds.has(item.id))) continue;
+          this.seenIds.add(uniqueKey);
+          this.seenIds.add(item.id);
+          prepended.push(item);
+        }
+        if (prepended.length > 0) {
+          this.posts = [...prepended, ...this.posts];
+        }
+        this.minLoadedPage = targetPage;
+        if (this.viewMode === 'parent-child') {
+          await this.ensureParentChildGroups(false);
+        }
+        if (this.isOpen) {
+          this.renderGrid(false);
+        }
+        if (this.footerEl) {
+          this.footerEl.textContent = this.noMore ? '没有更多内容' : '继续滚动以加载更多';
+        }
+      } catch (err) {
+        console.warn('[Yande.re 中文增强·高性能瀑布流] 加载上一页失败:', err);
+        if (this.footerEl) this.footerEl.textContent = '加载上一页失败，可再次点击“加载上一页”';
+      } finally {
+        this.prevLoading = false;
+        this.updatePrevPageButton();
       }
     }
 
@@ -2024,15 +2574,222 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       return true;
     }
 
-    createCardElement(post, index) {
+    async fetchPostsByIds(ids) {
+      const uniqueIds = [...new Set((ids || []).map((n) => Number(n)).filter((n) => n > 0 && !this.relationPostsMap.has(n)))];
+      if (!uniqueIds.length) return;
+      if (this.isDanbooru) {
+        for (let i = 0; i < uniqueIds.length; i += 50) {
+          const chunk = uniqueIds.slice(i, i + 50);
+          try {
+            const resp = await fetch(`/posts.json?tags=id:${chunk.join(',')}&limit=100`, { credentials: 'same-origin' });
+            if (!resp.ok) continue;
+            const list = await resp.json();
+            if (Array.isArray(list)) {
+              for (const item of list) {
+                if (item && item.id) this.relationPostsMap.set(Number(item.id), { ...item });
+              }
+            }
+          } catch (_) {}
+        }
+        return;
+      }
+      for (const singleId of uniqueIds) {
+        if (this.relationPostsMap.has(singleId)) continue;
+        try {
+          const resp = await fetch(`/post.json?api_version=2&tags=id:${singleId}&limit=10`, { credentials: 'same-origin' });
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          const list = Array.isArray(data) ? data : (data?.posts || []);
+          for (const item of list) {
+            if (item && item.id) this.relationPostsMap.set(Number(item.id), { ...item });
+          }
+        } catch (_) {}
+      }
+    }
+
+    async fetchChildrenByParentIds(parentIds) {
+      const uniqueParents = [...new Set((parentIds || []).map((n) => Number(n)).filter((n) => n > 0))];
+      for (const pid of uniqueParents) {
+        try {
+          const queries = this.isDanbooru
+            ? [`/posts.json?tags=parent:${pid}&limit=100`]
+            : [
+                `/post.json?api_version=2&tags=parent:${pid}&limit=100`,
+                `/post.json?api_version=2&tags=parent:${pid}+show_hidden:1&limit=100`,
+              ];
+          for (const url of queries) {
+            const resp = await fetch(url, { credentials: 'same-origin' });
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const list = Array.isArray(data) ? data : (data?.posts || []);
+            if (Array.isArray(list) && list.length > 0) {
+              for (const item of list) {
+                if (item && item.id && !this.relationPostsMap.has(Number(item.id))) {
+                  this.relationPostsMap.set(Number(item.id), { ...item });
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    buildRelationGroupsFromMap() {
+      const allPosts = [...this.relationPostsMap.values()];
+      const parentToChildren = new Map();
+      const candidateRoots = new Set();
+
+      for (const post of allPosts) {
+        if (!post || !post.id) continue;
+        const id = Number(post.id);
+        const pid = Number(post.parent_id) || 0;
+        const hasChildren = Boolean(post.has_children);
+        if (pid > 0) {
+          candidateRoots.add(pid);
+          if (!parentToChildren.has(pid)) parentToChildren.set(pid, new Set());
+          parentToChildren.get(pid).add(id);
+        } else if (hasChildren) {
+          candidateRoots.add(id);
+        }
+      }
+
+      const sortedRoots = [...candidateRoots].sort((a, b) => b - a);
+      const groups = [];
+      const flat = [];
+
+      for (const rootId of sortedRoots) {
+        const sourceRoot = this.relationPostsMap.get(rootId);
+        const rootPost = sourceRoot
+          ? { ...sourceRoot }
+          : {
+              id: rootId,
+              parent_id: null,
+              has_children: true,
+              width: 1,
+              height: 1,
+              rating: 's',
+              _missingParent: true,
+            };
+        const childIds = [...(parentToChildren.get(rootId) || [])].filter((cid) => cid !== rootId).sort((a, b) => a - b);
+        const childPosts = childIds
+          .map((cid) => {
+            const found = this.relationPostsMap.get(cid);
+            return found ? { ...found } : null;
+          })
+          .filter(Boolean);
+        if (!rootPost._missingParent || childPosts.length > 0) {
+          const members = [];
+          if (!rootPost._missingParent) {
+            rootPost._relationRole = 'parent';
+            rootPost._relationRootId = rootId;
+            members.push(rootPost);
+          }
+          for (const cp of childPosts) {
+            cp._relationRole = 'child';
+            cp._relationRootId = rootId;
+            members.push(cp);
+          }
+          if (members.length >= 2 || (!rootPost._missingParent && (rootPost.has_children || Number(rootPost.parent_id) > 0))) {
+            groups.push({
+              rootId,
+              rootPost,
+              childPosts,
+              members,
+            });
+            for (const m of members) {
+              m._flatIndex = flat.length;
+              flat.push(m);
+            }
+          }
+        }
+      }
+
+      this.relationGroups = groups;
+      this.relationFlatPosts = flat;
+    }
+
+    async ensureParentChildGroups(force = false) {
+      const seedIds = [...this._relationSeedIds || []];
+      const existingGroupIds = this.relationGroups.flatMap((g) => (g.members || []).map((m) => m?.id)).filter(Boolean);
+      const sourcePosts = this.posts.length > 0
+        ? this.posts
+        : [...this.relationPostsMap.values()];
+      const sig = [
+        ...sourcePosts.map((p) => p?.id).filter(Boolean),
+        ...seedIds,
+      ].join(',');
+      if (!force && sig === this.relationSignature && this.relationGroups.length > 0) return;
+      if (this.relationFetching) return;
+      this.relationFetching = true;
+      if (this.refreshRelationBtn) {
+        this.refreshRelationBtn.disabled = true;
+        this.refreshRelationBtn.textContent = '刷新中…';
+      }
+      if (this.footerEl) this.footerEl.textContent = '正在分析并补全父子投稿关系…';
+      try {
+        const preservedSeeds = force
+          ? [...new Set([...seedIds, ...existingGroupIds, ...[...this.relationPostsMap.keys()].filter((id) => !this.posts.some((p) => Number(p?.id) === Number(id)))])]
+          : [];
+        if (force) {
+          this.relationPostsMap.clear();
+          this.relationSignature = '';
+        }
+        for (const p of this.posts) {
+          if (p && p.id) this.relationPostsMap.set(Number(p.id), { ...p });
+        }
+        if (preservedSeeds.length > 0) {
+          await this.fetchPostsByIds(preservedSeeds);
+        }
+        const neededParentIds = new Set();
+        const neededChildParentIds = new Set(preservedSeeds);
+        for (const p of this.relationPostsMap.values()) {
+          const pid = Number(p?.parent_id) || 0;
+          if (pid > 0) {
+            neededParentIds.add(pid);
+            neededChildParentIds.add(pid);
+          }
+          if (p?.has_children && p?.id) {
+            neededChildParentIds.add(Number(p.id));
+          }
+        }
+        await this.fetchPostsByIds([...neededParentIds]);
+        for (const p of [...this.relationPostsMap.values()]) {
+          const pid = Number(p?.parent_id) || 0;
+          if (pid > 0) neededChildParentIds.add(pid);
+        }
+        await this.fetchChildrenByParentIds([...neededChildParentIds]);
+        this.buildRelationGroupsFromMap();
+        if (this.viewMode === 'parent-child') {
+          for (const g of this.relationGroups) {
+            const parentMembers = g.members.filter((m) => m._relationRole === 'parent');
+            const childMembers = g.members.filter((m) => m._relationRole !== 'parent').sort((a, b) => Number(a.id) - Number(b.id));
+            g.childPosts = childMembers;
+            g.members = [...parentMembers, ...childMembers];
+            g.members.forEach((m, idx) => { m._flatIndex = idx; });
+          }
+          this.relationFlatPosts = this.relationGroups.flatMap((g) => g.members);
+        }
+        this.relationSignature = sig;
+      } finally {
+        this.relationFetching = false;
+        if (this.refreshRelationBtn) {
+          this.refreshRelationBtn.disabled = false;
+          this.refreshRelationBtn.textContent = '刷新父子组';
+        }
+      }
+    }
+
+    createCardElement(post, index, options = {}) {
       const w = Number(post.width) || 1;
       const h = Number(post.height) || 1;
       const aspect = w / h;
 
       const card = document.createElement('div');
       card.className = 'yd-card';
+      if (options.isParent) card.classList.add('is-parent-post');
       card.dataset.postIndex = String(index);
       card.dataset.postId = String(post.id);
+      if (post._siteHost) card.dataset.siteHost = String(post._siteHost);
 
       const box = document.createElement('div');
       box.className = 'yd-card-box';
@@ -2044,7 +2801,6 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         img.decoding = 'async';
         img.loading = 'lazy';
         img.fetchPriority = 'low';
-        img.classList.add('yd-img-loading');
         img.dataset.viewToken = String(index + 1);
         img.dataset.upgradeState = 'idle';
 
@@ -2054,16 +2810,16 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         if (upgradeUrl) img.setAttribute('data-upgrade-src', upgradeUrl);
 
         img.addEventListener('load', () => {
-          img.classList.remove('yd-img-loading');
           if (!img.getAttribute('data-upgrade-src')) {
-            img.classList.add('yd-img-sharp');
+            requestAnimationFrame(() => {
+              if (img.isConnected) img.classList.add('yd-img-sharp');
+            });
           } else if (img.dataset.inView === '1') {
             this.startSharpUpgradeAfterDwell(img, Number(img.dataset.viewToken || 0));
           }
         }, { once: true });
 
         img.addEventListener('error', () => {
-          img.classList.remove('yd-img-loading');
           this.clearDwellTimer(img);
         }, { once: true });
 
@@ -2077,8 +2833,29 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         box.appendChild(blocked);
       }
 
+      if (options.badgeText) {
+        const topRightBadge = document.createElement('span');
+        topRightBadge.className = `yd-card-role-badge ${options.isParent ? 'is-parent' : 'is-child'}`;
+        topRightBadge.textContent = options.badgeText;
+        box.appendChild(topRightBadge);
+      }
+
       card.appendChild(box);
-      if (this.isDanbooru) {
+
+      if (options.footnote) {
+        const foot = document.createElement('div');
+        foot.className = 'yd-card-footnote';
+        const roleSpan = document.createElement('span');
+        roleSpan.className = `yd-card-footnote-role ${options.isParent ? 'is-parent' : 'is-child'}`;
+        roleSpan.textContent = options.footnote;
+        const dimsSpan = document.createElement('span');
+        dimsSpan.className = 'yd-card-footnote-dims';
+        dimsSpan.textContent = (Number(post.width) > 0 && Number(post.height) > 0) ? `${post.width}×${post.height}` : `#${post.id}`;
+        foot.append(roleSpan, dimsSpan);
+        card.appendChild(foot);
+      }
+
+      if (this.isDanbooru && !post._isForeignSite) {
         const actions = document.createElement('div');
         actions.className = 'yd-db-masonry-card-tools';
         actions.append(
@@ -2090,14 +2867,218 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       return { card, heightRatio: h / w };
     }
 
+    renderRelationGroups() {
+      if (!this.groupsContainer) return;
+      if (this.observer) this.observer.disconnect();
+      if (this.dwellObserver) this.dwellObserver.disconnect();
+      this.groupsContainer.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
+      this.groupsContainer.innerHTML = '';
+
+      this.statEl.textContent = `${this.relationGroups.length} 组 · ${this.relationFlatPosts.length} Posts`;
+
+      if (!this.relationGroups.length) {
+        const empty = document.createElement('div');
+        empty.className = 'yd-parent-empty';
+        empty.textContent = '当前已加载作品中未发现父子投稿关联，可继续向下滚动加载更多。';
+        this.groupsContainer.appendChild(empty);
+        if (this.footerEl) this.footerEl.textContent = this.noMore ? '没有更多内容' : '继续滚动以加载更多作品并检测父子关系';
+        return;
+      }
+
+      const maxCols = Math.max(2, Math.min(12, Number(this.colsCount) || 5));
+
+      for (const group of this.relationGroups) {
+        const groupEl = document.createElement('section');
+        groupEl.className = 'yd-parent-group';
+
+        const hasRoot = !group.rootPost?._missingParent;
+        const childCount = group.childPosts.length;
+        const totalCount = group.members.length;
+
+        const head = document.createElement('div');
+        head.className = 'yd-parent-group-head';
+        head.innerHTML = `
+          <span class="yd-parent-group-title">父子组 #${group.rootId}</span>
+          <span class="yd-parent-group-meta">${hasRoot ? '1 父投稿' : '父投稿未拉取'} · ${childCount} 子投稿 · 共 ${totalCount} 张</span>
+        `;
+
+        const actions = document.createElement('div');
+        actions.className = 'yd-parent-group-actions';
+
+        const openParentBtn = document.createElement('button');
+        openParentBtn.type = 'button';
+        openParentBtn.className = 'yd-btn-ghost';
+        openParentBtn.textContent = `打开父 #${group.rootId}`;
+        openParentBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const showPath = this.getPostPageUrl(group.rootPost) || (this.isDanbooru ? `/posts/${group.rootId}` : `/post/show/${group.rootId}`);
+          window.open(showPath, '_blank', 'noopener,noreferrer');
+        });
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'yd-btn-ghost';
+        toggleBtn.textContent = '折叠';
+        toggleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const collapsed = groupEl.classList.toggle('is-collapsed');
+          toggleBtn.textContent = collapsed ? '展开' : '折叠';
+        });
+
+        actions.append(openParentBtn, toggleBtn);
+        head.appendChild(actions);
+        groupEl.appendChild(head);
+
+        const groupColsCount = Math.max(1, Math.min(maxCols, totalCount));
+        const grid = document.createElement('div');
+        grid.className = 'yd-parent-group-grid';
+        const colEls = [];
+        const colRatios = [];
+        for (let c = 0; c < groupColsCount; c++) {
+          const col = document.createElement('div');
+          col.className = 'yd-masonry-col';
+          grid.appendChild(col);
+          colEls.push(col);
+          colRatios.push(0);
+        }
+
+        const orderedMembers = [
+          ...group.members.filter((m) => m._relationRole === 'parent'),
+          ...group.members.filter((m) => m._relationRole !== 'parent').sort((a, b) => Number(a.id) - Number(b.id)),
+        ];
+        orderedMembers.forEach((member, mIdx) => {
+          const isParent = member._relationRole === 'parent';
+          const badgeText = isParent ? '父' : '子';
+          const footnote = isParent
+            ? `父投稿 #${member.id}`
+            : `子投稿 #${member.id} · 父 #${member._relationRootId}`;
+          const flatIdx = this.relationFlatPosts.indexOf(member);
+          const cardIdx = flatIdx >= 0 ? flatIdx : (typeof member._flatIndex === 'number' ? member._flatIndex : mIdx);
+          const { card, heightRatio } = this.createCardElement(member, cardIdx, {
+            isParent,
+            badgeText,
+            footnote,
+          });
+          const targetCol = (isParent && mIdx === 0) ? 0 : (() => {
+            let minIdx = 0;
+            for (let c = 1; c < colRatios.length; c++) {
+              if (colRatios[c] < colRatios[minIdx]) minIdx = c;
+            }
+            return minIdx;
+          })();
+          colRatios[targetCol] += heightRatio;
+          colEls[targetCol].appendChild(card);
+        });
+
+        groupEl.appendChild(grid);
+
+        const foot = document.createElement('div');
+        foot.className = 'yd-parent-group-foot';
+        foot.innerHTML = `
+          <span>脚标说明：父投稿为根作品，子投稿关联至父 #${group.rootId}</span>
+          <span>点击任意卡片进入灯箱连续浏览</span>
+        `;
+        groupEl.appendChild(foot);
+
+        this.groupsContainer.appendChild(groupEl);
+      }
+
+      this.groupsContainer.querySelectorAll('img').forEach((img) => {
+        if (this.observer && img.getAttribute('data-src') && !img.getAttribute('src')) {
+          this.observer.observe(img);
+        }
+        if (this.dwellObserver) {
+          this.dwellObserver.observe(img);
+        }
+      });
+
+      if (this.footerEl) {
+        this.footerEl.textContent = this.noMore ? '没有更多内容' : '继续滚动以加载更多作品并补全父子组';
+      }
+    }
+
+    buildMixedMasonryUnits() {
+      const postIndexById = new Map();
+      this.posts.forEach((p, idx) => {
+        if (p && p.id) postIndexById.set(Number(p.id), idx);
+      });
+
+      const parentToChildren = new Map();
+      const postMap = new Map();
+      for (const p of this.posts) {
+        if (!p || !p.id) continue;
+        const id = Number(p.id);
+        postMap.set(id, p);
+        const pid = Number(p.parent_id) || 0;
+        if (pid > 0) {
+          if (!parentToChildren.has(pid)) parentToChildren.set(pid, []);
+          parentToChildren.get(pid).push(p);
+        }
+      }
+
+      const groupedIds = new Set();
+      const groupMembersByAnchorId = new Map();
+
+      for (const p of this.posts) {
+        if (!p || !p.id) continue;
+        const id = Number(p.id);
+        const pid = Number(p.parent_id) || 0;
+        const children = (parentToChildren.get(id) || []).sort((a, b) => Number(a.id) - Number(b.id));
+        if (pid === 0 && children.length > 0) {
+          const members = [p, ...children];
+          members.forEach((m) => groupedIds.add(Number(m.id)));
+          groupMembersByAnchorId.set(id, { members, isChildAnchor: false });
+        }
+      }
+
+      for (const p of this.posts) {
+        if (!p || !p.id) continue;
+        const id = Number(p.id);
+        if (groupedIds.has(id)) continue;
+        const pid = Number(p.parent_id) || 0;
+        if (pid > 0) {
+          const siblings = (parentToChildren.get(pid) || [])
+            .filter((c) => !groupedIds.has(Number(c.id)))
+            .sort((a, b) => Number(a.id) - Number(b.id));
+          if (siblings.length > 0 && Number(siblings[0].id) === id) {
+            const members = postMap.has(pid) ? [postMap.get(pid), ...siblings] : siblings;
+            members.forEach((m) => groupedIds.add(Number(m.id)));
+            groupMembersByAnchorId.set(id, { members, isChildAnchor: !postMap.has(pid) });
+          }
+        }
+      }
+
+      const units = [];
+      for (let i = 0; i < this.posts.length; i++) {
+        const p = this.posts[i];
+        if (!p || !p.id) continue;
+        const id = Number(p.id);
+        if (groupMembersByAnchorId.has(id)) {
+          const g = groupMembersByAnchorId.get(id);
+          units.push({ type: 'group', members: g.members, isChildAnchor: g.isChildAnchor });
+        } else if (!groupedIds.has(id)) {
+          units.push({ type: 'single', post: p, index: i });
+        }
+      }
+      return units;
+    }
+
     renderGrid(appendOnly = false) {
       if (!this.gridEl) return;
+      if (this.viewMode === 'parent-child') {
+        this.gridEl.style.display = 'none';
+        if (this.groupsContainer) this.groupsContainer.style.display = '';
+        this.renderRelationGroups();
+        return;
+      }
+
+      this.gridEl.style.display = '';
+      if (this.groupsContainer) this.groupsContainer.style.display = 'none';
+
       const safeColsCount = Math.max(2, Math.min(12, Number(this.colsCount) || 5));
       this.statEl.textContent = `${this.posts.length} Posts`;
 
       const rebuilt = this.ensureColumns(safeColsCount);
-      const startIdx = appendOnly && !rebuilt ? this._renderedCount : 0;
-
       if (!appendOnly || rebuilt) {
         if (this.observer) this.observer.disconnect();
         if (this.dwellObserver) this.dwellObserver.disconnect();
@@ -2106,14 +3087,17 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           this._colEls[c].innerHTML = '';
           this._colRatios[c] = 0;
         }
+      } else {
+        for (let c = 0; c < this._colEls.length; c++) {
+          this._colEls[c].innerHTML = '';
+          this._colRatios[c] = 0;
+        }
       }
 
+      const units = this.buildMixedMasonryUnits();
       const frags = this._colEls.map(() => document.createDocumentFragment());
 
-      for (let i = startIdx; i < this.posts.length; i++) {
-        const post = this.posts[i];
-        if (!post || typeof post !== 'object') continue;
-
+      for (const unit of units) {
         let minIdx = 0;
         for (let c = 1; c < this._colRatios.length; c++) {
           if (this._colRatios[c] < this._colRatios[minIdx]) {
@@ -2121,9 +3105,28 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           }
         }
 
-        const { card, heightRatio } = this.createCardElement(post, i);
-        this._colRatios[minIdx] += heightRatio;
-        frags[minIdx].appendChild(card);
+        if (unit.type === 'group') {
+          const box = document.createElement('div');
+          box.className = `yd-masonry-group-box${unit.isChildAnchor ? ' is-grouped-child' : ''}`;
+          let groupRatio = 0;
+          for (const member of unit.members) {
+            const idx = this.posts.indexOf(member);
+            const isParent = Number(member.parent_id || 0) === 0 && Boolean(member.has_children);
+            const badgeText = isParent ? '父' : '子';
+            const { card, heightRatio } = this.createCardElement(member, idx >= 0 ? idx : 0, {
+              isParent,
+              badgeText,
+            });
+            box.appendChild(card);
+            groupRatio += heightRatio;
+          }
+          this._colRatios[minIdx] += groupRatio;
+          frags[minIdx].appendChild(box);
+        } else {
+          const { card, heightRatio } = this.createCardElement(unit.post, unit.index);
+          this._colRatios[minIdx] += heightRatio;
+          frags[minIdx].appendChild(card);
+        }
       }
 
       for (let c = 0; c < this._colEls.length; c++) {
@@ -2132,13 +3135,150 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         }
       }
 
+      this.gridEl.querySelectorAll('img').forEach((img) => {
+        if (this.observer && img.getAttribute('data-src') && !img.getAttribute('src')) {
+          this.observer.observe(img);
+        }
+        if (this.dwellObserver) {
+          this.dwellObserver.observe(img);
+        }
+      });
+
       this._renderedCount = this.posts.length;
     }
 
-    openLightbox(index) {
-      if (index < 0 || index >= this.posts.length) return;
+    async openParentChildForPost(seedPost) {
+      this.buildDom();
+      const prefs = loadRatingStates(this.isDanbooru);
+      this.ratingMode = prefs.mode;
+      this.ratingAgeState = { ...prefs.ageState };
+      this.ratingNativeState = { ...prefs.nativeState };
+      this.syncFilterButtons();
+
+      this.viewMode = 'parent-child';
+      if (this.viewModeSelect) this.viewModeSelect.value = 'parent-child';
+      if (this.refreshRelationBtn) this.refreshRelationBtn.style.display = '';
+
+      this.isOpen = true;
+      this.noMore = true;
+      document.body.classList.add('yd-browse-lock');
+      this.overlay.classList.add('is-open');
+      if (this.footerEl) this.footerEl.textContent = '正在拉取当前作品及关联父子投稿…';
+
+      this.relationPostsMap.clear();
+      this._relationSeedIds = new Set();
+      if (seedPost && seedPost.id) {
+        this.relationPostsMap.set(Number(seedPost.id), { ...seedPost });
+        this._relationSeedIds.add(Number(seedPost.id));
+      }
+
+      const domRelatedIds = new Set();
+      const seedId = Number(seedPost?.id) || 0;
+      if (seedId > 0) domRelatedIds.add(seedId);
+      const pid = Number(seedPost?.parent_id) || 0;
+      if (pid > 0) domRelatedIds.add(pid);
+
+      document.querySelectorAll('.status-notice a[href*="/post/show/"], .status-notice a[href*="/posts/"], #post-view a[href*="/post/show/"]').forEach((a) => {
+        const href = a.getAttribute('href') || '';
+        const m = href.match(/\/(?:post\/show|posts)\/(\d+)/);
+        if (m && Number(m[1]) > 0) {
+          domRelatedIds.add(Number(m[1]));
+          this._relationSeedIds?.add(Number(m[1]));
+        }
+      });
+
+      if (domRelatedIds.size > 0) {
+        await this.fetchPostsByIds([...domRelatedIds]);
+      }
+
+      const checkedParentChildren = new Set();
+      let frontierRoots = new Set();
+      for (const p of [...this.relationPostsMap.values()]) {
+        const subPid = Number(p?.parent_id) || 0;
+        if (subPid > 0) frontierRoots.add(subPid);
+        if (p?.has_children && p?.id) frontierRoots.add(Number(p.id));
+      }
+      if (seedId > 0) frontierRoots.add(seedId);
+
+      for (let round = 0; round < 5; round++) {
+        const extraParentIds = [];
+        for (const p of [...this.relationPostsMap.values()]) {
+          const subPid = Number(p?.parent_id) || 0;
+          if (subPid > 0 && !this.relationPostsMap.has(subPid)) {
+            extraParentIds.push(subPid);
+          }
+        }
+        if (extraParentIds.length > 0) {
+          await this.fetchPostsByIds(extraParentIds);
+        }
+
+        const pendingChildRoots = [...frontierRoots].filter((rid) => rid > 0 && !checkedParentChildren.has(rid));
+        frontierRoots = new Set();
+        if (!pendingChildRoots.length && extraParentIds.length === 0) break;
+
+        for (const rid of pendingChildRoots) checkedParentChildren.add(rid);
+        await this.fetchChildrenByParentIds(pendingChildRoots);
+
+        for (const p of [...this.relationPostsMap.values()]) {
+          const subPid = Number(p?.parent_id) || 0;
+          if (subPid > 0) {
+            frontierRoots.add(subPid);
+          }
+          if (p?.has_children && p?.id && !checkedParentChildren.has(Number(p.id))) {
+            frontierRoots.add(Number(p.id));
+          }
+        }
+      }
+
+      const fallbackRootIds = [...new Set([
+        seedId,
+        pid,
+        ...[...this.relationPostsMap.values()].map((p) => Number(p?.parent_id) || 0),
+        ...[...this.relationPostsMap.values()].filter((p) => p?.has_children).map((p) => Number(p?.id) || 0),
+      ])].filter((id) => id > 0);
+      if (fallbackRootIds.length > 0) {
+        await this.fetchChildrenByParentIds(fallbackRootIds);
+      }
+
+      this.buildRelationGroupsFromMap();
+      for (const g of this.relationGroups) {
+        const parentMembers = g.members.filter((m) => m._relationRole === 'parent');
+        const childMembers = g.members.filter((m) => m._relationRole !== 'parent').sort((a, b) => Number(a.id) - Number(b.id));
+        g.childPosts = childMembers;
+        g.members = [...parentMembers, ...childMembers];
+        g.members.forEach((m, idx) => { m._flatIndex = idx; });
+      }
+      this.relationFlatPosts = this.relationGroups.flatMap((g) => g.members);
+
+      if (!this.relationGroups.length && seedPost && seedPost.id) {
+        const singlePost = {
+          ...seedPost,
+          _relationRole: 'parent',
+          _relationRootId: Number(seedPost.id),
+          _flatIndex: 0,
+        };
+        this.relationGroups = [{
+          rootId: Number(seedPost.id),
+          rootPost: singlePost,
+          childPosts: [],
+          members: [singlePost],
+        }];
+        this.relationFlatPosts = [singlePost];
+      }
+
+      this.renderGrid(false);
+    }
+
+    getLightboxList() {
+      return Array.isArray(this.lightboxList) && this.lightboxList.length ? this.lightboxList : this.posts;
+    }
+
+    openLightbox(index, list = null) {
+      const targetList = Array.isArray(list) && list.length ? list : this.posts;
+      if (index < 0 || index >= targetList.length) return;
+      this.lightboxList = targetList;
       this.activeIndex = index;
-      this.viewerVariantKey = this.getInitialViewerVariantKey(this.posts[index]);
+      this.viewerVariantKey = this.getInitialViewerVariantKey(targetList[index]);
       this.lightbox.classList.add('is-open');
       this.renderLightbox();
       this.zoomScale = 1;
@@ -2154,6 +3294,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         this._viewerDwellTimer = null;
       }
       this.activeIndex = -1;
+      this.lightboxList = null;
       if (this.lightbox) this.lightbox.classList.remove('is-open');
       this.zoomScale = 1;
       this.panX = 0;
@@ -2163,11 +3304,12 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
 
     stepLightbox(delta) {
+      const list = this.getLightboxList();
       let next = this.activeIndex + delta;
-      while (next >= 0 && next < this.posts.length) {
-        if (this.isAllowed(this.posts[next])) {
+      while (next >= 0 && next < list.length) {
+        if (this.isAllowed(list[next])) {
           this.activeIndex = next;
-          this.viewerVariantKey = this.getInitialViewerVariantKey(this.posts[next]);
+          this.viewerVariantKey = this.getInitialViewerVariantKey(list[next]);
           this.renderLightbox();
           return;
         }
@@ -2176,9 +3318,10 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
 
     renderLightbox() {
-      const post = this.posts[this.activeIndex];
+      const list = this.getLightboxList();
+      const post = list[this.activeIndex];
       if (!post) return;
-      if (!this.isDanbooru) getPostArtistTags(post);
+      if (!this.isDanbooru && !post._isForeignSite) getPostArtistTags(post);
       this.zoomScale = 1;
       this.panX = 0;
       this.panY = 0;
@@ -2196,8 +3339,30 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       const currentVariant = variantData.find((v) => v.key === this.viewerVariantKey && v.url)
         || variantData.find((v) => v.url)
         || variantData[0];
+      const sampleVariant = variantData.find((v) => v.key === 'sample') || currentVariant;
 
-      const isCurrentViewer = () => loadToken === this._viewerLoadToken && this.activeIndex === this.posts.indexOf(post);
+      const applyFixedStageSizeFromVariant = (variant) => {
+        if (!this.stageEl) return;
+        const panelRect = this.stageEl.parentElement?.getBoundingClientRect();
+        const maxAvailW = Math.max(240, Math.min(1100, (panelRect?.width || (window.innerWidth * 0.92)) - 24));
+        const maxAvailH = Math.max(240, Math.min(window.innerHeight * 0.74, (panelRect?.height || (window.innerHeight * 0.84)) - 110));
+        const w = Number(variant?.loadedWidth || variant?.width) || 0;
+        const h = Number(variant?.loadedHeight || variant?.height) || 0;
+        if (w > 0 && h > 0) {
+          const ratio = Math.min(maxAvailW / w, maxAvailH / h);
+          const lockedW = Math.max(200, Math.min(Math.round(maxAvailW), Math.round(w * ratio)));
+          const lockedH = Math.max(180, Math.min(Math.round(maxAvailH), Math.round(h * ratio)));
+          this.stageEl.style.setProperty('--yd-stage-w', `${lockedW}px`);
+          this.stageEl.style.setProperty('--yd-stage-h', `${lockedH}px`);
+        } else {
+          this.stageEl.style.setProperty('--yd-stage-w', `${Math.round(maxAvailW)}px`);
+          this.stageEl.style.setProperty('--yd-stage-h', `${Math.round(maxAvailH)}px`);
+        }
+      };
+
+      applyFixedStageSizeFromVariant(sampleVariant);
+
+      const isCurrentViewer = () => loadToken === this._viewerLoadToken && this.activeIndex === list.indexOf(post);
 
       const getActiveVariant = () =>
         variantData.find((v) => v.key === this.viewerVariantKey && v.url)
@@ -2213,9 +3378,13 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         return `[${formatSizeSpec(variant?.label || '', w, h, sz)}]`;
       };
 
+      const relText = '';
+      const siteText = post._siteHost ? `<span>站点：<strong>${post._siteHost}</strong></span>` : '';
       this.dockMeta.innerHTML = `
         <div class="yd-lightbox-info-line">
           <span>ID：<strong>${post.id}</strong></span>
+          ${siteText}
+          ${relText}
           <span>${ratingDisplay.label}</span>
           <span class="yd-lightbox-current-spec" data-role="current-viewing"></span>
           <div class="yd-lightbox-variants" data-role="viewer-variants"></div>
@@ -2269,6 +3438,9 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         if (width > 0) variant.loadedWidth = width;
         if (height > 0) variant.loadedHeight = height;
         if (size > 0) variant.loadedSize = size;
+        if (variant?.key === 'sample' && width > 0 && height > 0) {
+          applyFixedStageSizeFromVariant(variant);
+        }
         const btn = variantBox?.querySelector(`[data-variant="${variant.key}"]`);
         if (btn) {
           btn.textContent = getVariantSpecText(variant);
@@ -2292,7 +3464,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
           syncViewerSpecText(false);
         };
 
-        if (delayUpgrade && desiredUrl && desiredUrl !== thumbFallback) {
+        if (delayUpgrade && desiredUrl && desiredUrl !== thumbFallback && !post._isForeignSite) {
           if (thumbFallback) this.stageImg.src = thumbFallback;
           syncViewerSpecText(false);
           this._viewerDwellTimer = window.setTimeout(() => {
@@ -2303,8 +3475,16 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
             loader.decoding = 'async';
             loader.onload = () => {
               if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
-              applyLoaded(desiredUrl);
-              updateVariantInfo(targetVariant, loader.naturalWidth, loader.naturalHeight, targetVariant.size);
+              const finishSwap = () => {
+                if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
+                applyLoaded(desiredUrl);
+                updateVariantInfo(targetVariant, loader.naturalWidth, loader.naturalHeight, targetVariant.size);
+              };
+              if (typeof loader.decode === 'function') {
+                loader.decode().then(finishSwap).catch(finishSwap);
+              } else {
+                finishSwap();
+              }
             };
             loader.onerror = () => {
               if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
@@ -2323,7 +3503,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
             updateVariantInfo(targetVariant, loader.naturalWidth, loader.naturalHeight, targetVariant.size);
           };
           loader.onerror = () => {
-            if (!isCurrentViewer()) return;
+            if (!isCurrentViewer() || this.viewerVariantKey !== targetVariant.key) return;
             if (prevSrc) this.stageImg.src = prevSrc;
             syncViewerSpecText(false);
           };
@@ -2335,15 +3515,17 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
 
       renderVariantBadges();
 
-      variantData.forEach((variant) => {
-        if (!variant.url) return;
-        if (!variant.size) {
-          fetch(variant.url, { method: 'HEAD', credentials: 'same-origin' }).then((response) => {
-            const length = response.ok ? response.headers.get('content-length') : null;
-            if (length) updateVariantInfo(variant, variant.loadedWidth || variant.width, variant.loadedHeight || variant.height, Number(length));
-          }).catch(() => {});
-        }
-      });
+      if (!post._isForeignSite) {
+        variantData.forEach((variant) => {
+          if (!variant.url) return;
+          if (!variant.size) {
+            fetch(variant.url, { method: 'HEAD', credentials: 'same-origin' }).then((response) => {
+              const length = response.ok ? response.headers.get('content-length') : null;
+              if (length) updateVariantInfo(variant, variant.loadedWidth || variant.width, variant.loadedHeight || variant.height, Number(length));
+            }).catch(() => {});
+          }
+        });
+      }
 
       loadVariantImage(currentVariant, true);
 
@@ -2376,37 +3558,45 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         if (btn && size) btn.title = `${label} · ${formatBytes(size)}`;
       };
       if (this.isDanbooru) {
-        addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'original'));
-        addDownload('JPEG', 'yd-action-jpeg', post.large_file_url || post.file_url, post.large_file_size || post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
-        addDownload('样图', 'yd-action-sample', post.preview_file_url, post.preview_file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
-        addSegment('本站', 'link', 'yd-action-site', () => window.open(`/posts/${post.id}`, '_blank', 'noopener,noreferrer'));
+        if (!post._isForeignSite) {
+          addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'original'));
+          addDownload('JPEG', 'yd-action-jpeg', post.large_file_url || post.file_url, post.large_file_size || post.file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
+          addDownload('样图', 'yd-action-sample', post.preview_file_url, post.preview_file_size, (btn) => runDanbooruDownloadButton(btn, post.id, 'large'));
+        }
+        const pageUrl = this.getPostPageUrl(post);
+        if (pageUrl) addSegment('本站', 'link', 'yd-action-site', () => window.open(pageUrl, '_blank', 'noopener,noreferrer'));
         const sourceUrl = resolveSourceUrl(post.source);
         if (sourceUrl) addSegment('来源', 'share', 'yd-action-source', () => window.open(sourceUrl, '_blank', 'noopener,noreferrer'));
       } else {
-        addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDownloadButton(btn, post.file_url, post));
-        addDownload('JPEG', 'yd-action-jpeg', post.jpeg_url, post.jpeg_file_size, (btn) => runDownloadButton(btn, post.jpeg_url, post));
-        addDownload('样图', 'yd-action-sample', post.sample_url, post.sample_file_size, (btn) => runDownloadButton(btn, post.sample_url, post));
-        addSegment('本站', 'link', 'yd-action-site', () => window.open(`/post/show/${post.id}`, '_blank', 'noopener,noreferrer'));
+        if (!post._isForeignSite) {
+          addDownload('原图', 'yd-action-original', post.file_url, post.file_size, (btn) => runDownloadButton(btn, post.file_url, post));
+          addDownload('JPEG', 'yd-action-jpeg', post.jpeg_url, post.jpeg_file_size, (btn) => runDownloadButton(btn, post.jpeg_url, post));
+          addDownload('样图', 'yd-action-sample', post.sample_url, post.sample_file_size, (btn) => runDownloadButton(btn, post.sample_url, post));
+        }
+        const pageUrl = this.getPostPageUrl(post);
+        if (pageUrl) addSegment('本站', 'link', 'yd-action-site', () => window.open(pageUrl, '_blank', 'noopener,noreferrer'));
         const sourceUrl = resolveSourceUrl(post.source);
         if (sourceUrl) addSegment('来源', 'share', 'yd-action-source', () => window.open(sourceUrl, '_blank', 'noopener,noreferrer'));
-        addSegment(post._fav ? '已收藏' : '收藏', 'heart', 'yd-action-fav', async (event) => {
-          const favBtn = event.currentTarget;
-          if (post._fav) return;
-          const token = getCsrfToken();
-          try {
-            const resp = await fetch(`${location.origin}/post/vote.json`, {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', ...(token ? { 'x-csrf-token': token } : {}) },
-              body: new URLSearchParams({ id: String(post.id), score: '3' }).toString(),
-            });
-            const data = await resp.json();
-            if (data && data.success === true) {
-              post._fav = true;
-              favBtn.querySelector('span').textContent = '已收藏';
-              favBtn.classList.add('is-active');
-            }
-          } catch (err) { console.warn('[Yande.re & Danbooru Plus Max] 收藏失败:', err); }
-        });
+        if (!post._isForeignSite) {
+          addSegment(post._fav ? '已收藏' : '收藏', 'heart', 'yd-action-fav', async (event) => {
+            const favBtn = event.currentTarget;
+            if (post._fav) return;
+            const token = getCsrfToken();
+            try {
+              const resp = await fetch(`${location.origin}/post/vote.json`, {
+                method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', ...(token ? { 'x-csrf-token': token } : {}) },
+                body: new URLSearchParams({ id: String(post.id), score: '3' }).toString(),
+              });
+              const data = await resp.json();
+              if (data && data.success === true) {
+                post._fav = true;
+                favBtn.querySelector('span').textContent = '已收藏';
+                favBtn.classList.add('is-active');
+              }
+            } catch (err) { console.warn('[Yande.re & Danbooru Plus Max] 收藏失败:', err); }
+          });
+        }
       }
       addSegment('离开', 'close', 'yd-action-close', () => this.closeLightbox());
     }
@@ -2434,22 +3624,22 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     }
   }
 
-    const TAG_MAP_CHUNKS = [
+  const TAG_MAP_CHUNKS = [
     "=5aVmJn0EPo0jvV1Lvb0vbwV707ouu7phSJnd0JLbcaVfVPvDJhiMrhV1VFnlIKrvjvVwTX15Je0vbwVuEKLeIKrvjvVZPM08F00ipbybsYybYvBvx7ouyaVfVPzvzheKzrvpnhgRrBarn+cWJBaJJrfVr+vOnrcLnhxqzBunrrxVnhV1VvY6WKnyEUquqJnbAJLg4IL84IMg47LyM8of4yo6u7pcI7ps4zosIzpi4InlSTnuyaVfVvZtRMvy2Mc",
-    "aodhyYViyYvBvVmKmITowyzoiWUnw4IMxSTov4zoyuaVfVFxWJhayrhc1Jht3JhV1VFMxSTov4zoyuaVfVld8J+fyJhV1VPnwEKn8WPYvNbubK9iaYvBvZ8Mhy7qvjvVwTX1/ze0vbwVmITn54Tow4SqyqaVfVld1v+i0nhV1VPqyqaVfVFf1rhzcJhV1VlpmIzpx46MhyTMxI7qvjvVbzM0z7d0vbwVh4TpuI7qvjvVWJL0jJY1vbwVh4Jn5Azo",
-    "6MTou67KyW7olEzpuqaVfVPh1rrtwJhV1VvpyOKLjkTouqaVfVFw+F+fyJhV1VlpmIzp5yJL8WPYvL9hxCocy29bcmbxyYvBvDJnu67KuqaVfVlvov+f8vhV1VvpiEKLlWJn7WPYvVbvbeehxK9tzYvBvHzocEaoykJL7WPYv5VazoYvyYvBv5zpiMJnhIaVfVlbuvrfRvhV1VlMhy7pmIzpx0JqvjvVwTX1SnL0vbwVlSJM8WKMx0JqvjvVQP00",
-    "X7L0K7L0vbwVv47ovWKMx0JqvjvVOP10trc0vbwVxIzpiAaoyAzo6WPYv9WixYvBvRTofIzpv6JqvjvVLvn0fzn1oJY1vbwV0WzpyE7K0EUqyWUpsIJo6AKqg4ILgIaVfVlvbrrzInhV1VPouyzpiEKq5WPYv5LixCMixa9wyGdhx/PxSvhukvBdwrhV1VFomyTMuWJnlEaVfVPzbJhd3FhV1VPpuWUqvjvVBvc0CPL1izc0ZBV1vbwVa0TpsEao",
+    "aodhyYViyYvBvVmKmITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriyrhc1Jht3JhV1VFMxSTov4zoyuaVfVld8J+fyJhV1VPnwEKn8WPYvNbubK9iaYvBvZ8Mhy7qvjvVwTX1/ze0vbwVmITn54Tow4SqyqaVfVld1v+i0nhV1VPqyqaVfVFf1rhzcJhV1VlpmIzpx46MhyTMxI7qvjvVbzM0z7d0vbwVh4TpuI7qvjvVWJL0jJY1vbwVh4Jn5Azo",
+    "6MTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriyOKLjkTouqaVfVFw+F+fyJhV1VlpmIzp5yJL8WPYvL9hxCocy29bcmbxyYvBvDJnu67KuqaVfVlvov+f8vhV1VvpiEKLlWJn7WPYvVbvbeehxK9tzYvBvHzocEaoykJL7WPYv5VazoYvyYvBv5zpiMJnhIaVfVlbuvrfRvhV1VlMhy7pmIzpx0JqvjvVwTX1SnL0vbwVlSJM8WKMx0JqvjvVQP00",
+    "X7L0K7L0vbwVv47ovWKMx0JqvjvVOP10trc0vbwVxIzpiAaoyAzo6WPYv9WixYvBvRTofIzpv6JqvjvVLvn0fzn1oJY1vbwV0WzpyE7K0EUqyWUpsIJo6AKqg4ILgIaVfVlvbrrzInhV1VPouyzpiEKq5WPYv5LixCMixa9wyGdhx/PxSvhukvBdwrhV1VFomyTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriBvc0CPL1izc0ZBV1vbwVa0TpsEao",
     "yWKLjAaouWUqvjvVcpbyzU2vbwFxiv+h/rhf8J+ygJ+uJnhV1VPMyEKLfAaouWUqvjvV+ro05Je0vbwVfI7qiEaVfVFhJnBa9FhV1VFqiuJqiEaVfVlbuvBgtrhV1VlpyuTqik7Ls0zpiEaVfVvhUJhfpz+d1vhv9FhV1VlpmIToj4TqvjvVmAKMhgzpuERVmJn0Y190SlL01rL0vbwVmAKMhgzpuE7K6W8KyM8of46o5WPYvZocyibwaKVwye2u",
-    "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",
+    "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",
-    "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",
+    "6AaVfVFbfnhyQv+f2rhu2rhV1VlpyyTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriyYvBvZKMbATqcq8KygJnlE8pvjvVpXX1F710/JM1vbwVmqzocg7LiE8pvjvVydb08Je0vbwVlITqm4Tpsg7LcE8pvjvV0z90Yh10x+L0hZ6HGAyV1Vvou6TMcW8MhZ8pmAaVfVvghJhghJ+u/vrwjvBgKzhV1VFrfyJouM7K94IrjAaVfVlflnrfVrrcSJBb",
     "qJhgOJhh1F+buvBgonhV1VFqlI8ps47qsy7oe4IL84Sof4TMsIJqkAKnv46oh47pvjvVQP00mnY1vbwVlI7Lw47pvjvVsB909PM0vbwVa0Jne4JomWPYvjYfye2ayG0ezoXhyeVxyYvBvxzocgJnv46MhyTomWPYvpogbQbwzoLxza0bbYvBvDaMck7K5WKneAaVfVlwCnBb5rhV1VPnwEKMeAaVfVvb4J+x4F+YGho0h7Y1lzV1Kdc0iRoiyenv",
-    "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",
+    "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",
-    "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",
+    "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",
@@ -2457,36 +3647,36 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     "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",
-    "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",
+    "fVvfHrhhpnhV1VFLbAJMgWPYvf1gziLvz/PhEnhdUvhV1VvoiyTquWzp6E8pu6zVfVlcNn+gHrhV1VFMfSJovjvVThY0mJn0vbwVxyJLgWPYvZypygJnlE8psSTni0JLh4SouAJnlyUos4zn64Tnm4IqiuJLgWPYvL2wywLcyCocyUWfyK0fzGMecYvBvRTni0JLh4SouAJnlyUos4zn64Tn",
+    "m4IqiuJLgWPYvDVcyU9cao0za2ntc/vvPBBilvrwWJhV1VFnlSzLySJovjvVsvc0D+Y19zo0vbwVlSTqm4IreAJqfWPYvbWix8ocymVxy/9tyooty81zyoney81zyoneyYexyaozbQFVyMKnZOFM74TEakSs5bHY293ev2dFQ2vD3AcDsXWvLMrisy7nuAKLayznc07KuHzqck7KyM8ofWPYvDMby8YhxiWgzYvBv97ocu7puM7KuEKnf4TovjvV",
+    "W1V1qPW1vbwVck7ofWPYvRlplITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMri5EKnfWPYvZnbbKbuyidhbGYgbYvBvHJnlI7MhyTovjvV2F00u7c0/d20vbwV5WKLsIzockzVfVPcwv+buvha/v+d1v+c5rhV1VPMlSTqiITovjvVsh00HTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriLykzVfVlhHr+eMnhwwzhV1VFMjS7LmEzoukzVfVlf0FBw",
     "mnhV1VvoiyTquE8LukzVfVFt3++wzrrayrhv9FheZrBwIrhy9FBunrriyJhw+rhh9FhV1VFViq8K6gJqzI8n6u7psyzosyJLeI7psyJnbAKLlSzL6A8Ki07oeWPYvL9hxCocyacicGbzaoeeyscaz/VfyYvBv97oaSzpx4SMcSJos4zosyTnw4youAKYcu7puyKLv47nvjvV9h90Dh90vbwVy0JqmEKneWPYv5VazmbxyYvBv3zoi6JneWPYvZVv",
-    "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",
+    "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",
-    "9JBfSvBavvhvDJhV1VPqfIzLsWKM5WKLaWPYvLXhymcbbYvBvVKM5WKLaWPYvDdhxUohxYvBvpzouW7MhS7MvjvVUA5wVnBh9nhV1VlMw4IMgS7MvjvV0Jn07zb0vbwVcWKLhSTq6MzVfVlt9JhuwvBaSJ+YZFX1vbwVcu7piEzo6MzVfVPc1F+f7vhV1VvLicTqi4zMvjvV0Fc0h+Y0vbwVxITrcMzVfVPavvrx4rBikzhV1Vlp5IzobAKnzWPY",
-    "vtVaze1zcUevb29bceWiiQ1daaehaiLhxQYuaintaYvBvZKMmI8ob4IMyWUn54IoykzLgI7KyWKnzWPYvVcuca9cbeWiiQ1daaehaiLhxQYuaintaYvBvxJMmI8nug7KgITov6JMsIzpcMzVfVvuozrx1FBuozrfYvhz3+Bberrh1r+v0FBfRr+dOrhV1Vlpy4zpyu7KgITov6JMsIzpcMzVfVPberrh1rBfRr+dOrhV1VFoykzLgI7KyWKnzWPY",
-    "vDdhxsVwzYvBvpzocWKMa0JnzWPYvDGZtZ2tziohyw9haQVazYvBvLKn94IrmSTqhSzMskJLhyzMvjvVWyxItZ2tziohyw9haQVazYvBvxJn74IrmSTqhSzMskJLhyzMvjvVmBb02zo0Vh20Nlc0vbwV0AKL50JLz4Sou0JnzWPYvDdhxC1wyYvBv3Jn5STofIzMvjvVmnY1vbwV5IJMzWPYvH9zcabwbeVixoVzvCocyUWfyK0fzGMecQvpy0Jn",
-    "fOPMcIToug7YyEKLTWvBvRJrfkJnsSJomyzpj4ypy0Jnf4SMcIToug7YyEKLzWPYvHota2efa/Vfy/FgOrhilrhV1VFrlyJLzWPYvxniamYaaYvBvt7L5STpyyKMvjvVih10O1c0vbwV50JM507ow4IMgIzp5uKMvjvVLh20Yh10ibYcaKMfyYovbY0cbYvBv97ocA8pyWUp9IzVfVvyjJ+f0FhV1VlpykTpjyzosE8LyWKMvjvV+hM0F+b0+Po0",
-    "Uz90vbwVxWKLwEzoyWPYvHota2efaYvBvLToyWPYvpLva22zy8Vcy89ucYvBvHTquAJnfOKqxWPYvfnbbmnbbYvBvDapcu7psA8pyWUMvjvVMBX1wTX1r+Y1vbwVmAKMlEzVfVvbqzrtjJBzorrvSJhV1VvpyM8ow46LmyTMvjvV8JL0mvM1UTL0vbwViETocEzVfVPvWr+ygJBfInhV1Vvoiy7plIzqskJL5y7McEzVfVPygzhgOn+Y3ln1H7n1",
-    "vbwVfyzqyEzVfVluWrhioJ+ygJ+hBJhV1VPMyEUryEKMxWPYvtWvzmMixsXcyeWixodhaYvBvHzqck7Ku4IM5STMvjvVLuyGOWyEtHTn5OvocOlEByRGFSREvbwV9uaouWaMsITn54yoc46MhyTolSTMvjvVI1c0kdb0vbwVuWKqeSJocgJLxWPYvDYzcGWvb/FvBrrtGJhV1Vlp6qzockJnh0JqwWPYvVegz2efaYvBv5JqwWPYvbehxmVxywVx",
-    "ys2gz/PdXJByOvrtGJBa4FhV1VvpyM8omA8olAzVfVFuwvBzCJhV1VlpmIzpxA8piW8LvjvV+hM0dzL0OBX1vbwVxITpj4zpwWPYvxefzoocyYvBv5JLyW8LvjvVHle0hzb0lzV1FrX1vbwV0STojA8owWPYvZnbbKbuyidhbsXgaaPfSv+aqnBXvbwV5I7pl47LvjvVKJn0I7n0/TL1vbwVg4TMh47LvjvVh+Y0irY1OXo1Rd00o+L0A+L0vbwV",
+    "9JBfSvBavvhvDJhV1VPqfIzLsWKM5WKLaWPYvLXhymcbbYvBvVKM5WKLaWPYvDdhxUohxYvBvpzouW7MhS7MvjvVUA5wVnBh9nhV1VlMw4IMgS7MvjvV0Jn07zb0vbwVcWKLhSTq6MzVfVlt9JhuwvBaSJ+YZFX1vbwVcu7piEzo6MzVfVPc1F+f7vhV1VvLicTqi4zMvjvV0Fc0h+Y0vbwVxITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMrizWPY",
+    "vtVaze1zcUevb29bceWiiQ1daaehaiLhxQYuaintaYvBvZKMmI8ob4IMyWUn54IoykzLgI7KyWKnzWPYvVcuca9cbeWiiQ1daaehaiLhxQYuaintaYvBvxJMmI8nug7KgITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMri3+Bberrh1r+v0FBfRr+dOrhV1Vlpy4zpyu7KgITov6JMsIzpcMzVfVPberrh1rBfRr+dOrhV1VFoykzLgI7KyWKnzWPY",
+    "vDdhxsVwzYvBvpzocWKMa0JnzWPYvDGZtZ2tziohyw9haQVazYvBvLKn94IrmSTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriaQVazYvBvxJn74IrmSTqhSzMskJLhyzMvjvVmBb02zo0Vh20Nlc0vbwV0AKL50JLz4Sou0JnzWPYvDdhxC1wyYvBv3Jn5STEakSs5bHY293ev2dFQ2vD3AcDsXWvLMribeVixoVzvCocyUWfyK0fzGMecQvpy0Jn",
+    "fOPMcITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriy0Jnf4SMcIToug7YyEKLzWPYvHota2efa/Vfy/FgOrhilrhV1VFrlyJLzWPYvxniamYaaYvBvt7L5STpyyKMvjvVih10O1c0vbwV50JM507ow4IMgIzp5uKMvjvVLh20Yh10ibYcaKMfyYovbY0cbYvBv97ocA8pyWUp9IzVfVvyjJ+f0FhV1VlpykTpjyzosE8LyWKMvjvV+hM0F+b0+Po0",
+    "Uz90vbwVxWKLwEzoyWPYvHota2efaYvBvLTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMrifOKqxWPYvfnbbmnbbYvBvDapcu7psA8pyWUMvjvVMBX1wTX1r+Y1vbwVmAKMlEzVfVvbqzrtjJBzorrvSJhV1VvpyM8ow46LmyTMvjvV8JL0mvM1UTL0vbwViETocEzVfVPvWr+ygJBfInhV1Vvoiy7plIzqskJL5y7McEzVfVPygzhgOn+Y3ln1H7n1",
+    "vbwVfyzqyEzVfVluWrhioJ+ygJ+hBJhV1VPMyEUryEKMxWPYvtWvzmMixsXcyeWixodhaYvBvHzqck7Ku4IM5STEakSs5bHY293ev2dFQ2vD3AcDsXWvLMrivbwV9uaouWaMsITn54yoc46MhyTolSTMvjvVI1c0kdb0vbwVuWKqeSJocgJLxWPYvDYzcGWvb/FvBrrtGJhV1Vlp6qzockJnh0JqwWPYvVegz2efaYvBv5JqwWPYvbehxmVxywVx",
+    "ys2gz/PdXJByOvrtGJBa4FhV1VvpyM8omA8olAzVfVFuwvBzCJhV1VlpmIzpxA8piW8LvjvV+hM0dzL0OBX1vbwVxITEakSs5bHY293ev2dFQ2vD3AcDsXWvLMriHle0hzb0lzV1FrX1vbwV0STojA8owWPYvZnbbKbuyidhbsXgaaPfSv+aqnBXvbwV5I7pl47LvjvVKJn0I7n0/TL1vbwVg4TMh47LvjvVh+Y0irY1OXo1Rd00o+L0A+L0vbwV",
     "mAKLyq7KyE7owWPYv3cfzCohxYvBvH7MuMKLyk7LvjvVr+X1wlM0vbwVmSJo5AKnlu7LvjvVsvc0Y1908Je0Cvb09ve0QJL0uld0SnY1vbwVy0Jq5OKMh4IMgS7Ms0JMayzn64TnwWPYv5bbbs0yzYvBvZ8pyWUMu0JnbAzVfVPvWrrHvbwVcWJnbAzVfVPzEJ+aLz+aLzhcIJhcIJhV1VvpyEJLykzpyITnwWPYvRdeb2eebYovbY0cbYvBv97M",
-    "cAKMx4ypyE8LuWKLbAzVfVleHzrgHrhV1VlquAaocSTnwWPYvfYyawdvyeYazsceaUdeb/lEQWvBvp7LvjvVOP10Wlc0vbwVxIzpiAaoyAzVfVFfbn+fyJrxjJrbAJBygzhV1VFLlI8nuA8Kl4TqjS7LsEzpuAzVfVPwWrrbAJhV1VPMlS7LvjvV+vc09rL08vb05vM1vbwVy4TqfIJouAzVfVvuBJrcKnhV1VvpuEzoykJLwWPYv5VazeWhxmLt",
+    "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",
-    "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",
+    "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",
-    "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",
+    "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"
   ];
   const TAG_MAP = (() => {
     try {
       const std = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
-      const rot = 'NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm5678901234+/=';
+      const rot = 'NOPQRSTEakSs5bHY293ev2dFQ2vD3AcDsXWvLMribcdefghijklm5678901234+/=';
       const map = new Map();
       for (let i = 0; i < rot.length; i += 1) map.set(rot[i], std[i]);
       const raw = TAG_MAP_CHUNKS.join('');
@@ -2558,35 +3748,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
   };
 
   const initSimilarSearchAllServices = () => {
-    if (!/^\/post\/similar\/?$/.test(location.pathname)) return;
-
-    const currentUrl = new URL(location.href);
-    if (currentUrl.searchParams.get('services') === 'all') return;
-
-    const allServicesLink = Array.from(document.querySelectorAll('a[href]')).find((link) => {
-      const href = link.getAttribute('href') || '';
-      const text = (link.textContent || '').trim();
-      return /(?:[?&])services=all(?:&|$)/.test(href) || /开启所有服务|enable all services/i.test(text);
-    });
-
-    let targetUrl = null;
-    if (allServicesLink) {
-      try {
-        const candidate = new URL(allServicesLink.href, location.origin);
-        if (candidate.origin === location.origin && candidate.pathname.replace(/\/$/, '') === '/post/similar') {
-          targetUrl = candidate;
-        }
-      } catch (_) {}
-    }
-
-    if (!targetUrl && currentUrl.searchParams.has('search_id')) {
-      targetUrl = new URL(currentUrl.href);
-      targetUrl.searchParams.set('services', 'all');
-    }
-
-    if (targetUrl && targetUrl.href !== currentUrl.href) {
-      location.replace(targetUrl.href);
-    }
+    // 已关闭自动跳转 services=all，保留默认相似图视图
   };
 
   const initPostPageDownloads = () => {
@@ -2633,26 +3795,39 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
         }, true);
       }
 
+      const relBtn = document.createElement('button');
+      relBtn.type = 'button';
+      relBtn.textContent = (Number(post.parent_id) > 0 || post.has_children) ? '父子投稿瀑布流' : '查看关联瀑布流';
+      relBtn.addEventListener('click', () => {
+        const b = window.__ydActiveMasonryBrowser || new MasonryBrowser();
+        window.__ydActiveMasonryBrowser = b;
+        b.openParentChildForPost(post);
+      });
+      toolbar.insertBefore(relBtn, status);
+
       status.textContent = `已读取 ID ${post.id} · ${post.width || 0}×${post.height || 0} · 文件名将使用画师 @ 与标签 # 格式`;
     };
 
-    fetch(`/post.json?api_version=2&tags=id:${postId}&include_tags=1`, { credentials: 'same-origin' })
-      .then((response) => {
+    (async () => {
+      let response = await fetch(`/post.json?api_version=2&tags=id:${postId}&include_tags=1`, { credentials: 'same-origin' });
+      let data = response.ok ? await response.json() : null;
+      let post = Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || null);
+      if (!post) {
+        response = await fetch(`/post.json?tags=id:${postId}`, { credentials: 'same-origin' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      })
-      .then((data) => {
-        const post = Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || null);
-        if (!post) throw new Error('API 未返回图片数据');
-        const domArtists = getDomArtistTags();
-        const tagTypes = data?.tags && typeof data.tags === 'object' && !Array.isArray(data.tags) ? data.tags : {};
-        const apiArtists = Object.entries(tagTypes)
-          .filter(([, type]) => String(type).toLowerCase() === 'artist')
-          .map(([tag]) => tag);
-        post.tag_string_artist = (domArtists.length ? domArtists : apiArtists).join(' ');
-        if (post.tag_string_artist) artistTagCache.set(postId, Promise.resolve(post.tag_string_artist.split(/\s+/)));
-        renderButtons(post);
-      })
+        data = await response.json();
+        post = Array.isArray(data) ? data[0] : (data?.posts?.[0] || data?.post || null);
+      }
+      if (!post) throw new Error('API 未返回图片数据');
+      const domArtists = getDomArtistTags();
+      const tagTypes = data?.tags && typeof data.tags === 'object' && !Array.isArray(data.tags) ? data.tags : {};
+      const apiArtists = Object.entries(tagTypes)
+        .filter(([, type]) => String(type).toLowerCase() === 'artist')
+        .map(([tag]) => tag);
+      post.tag_string_artist = (domArtists.length ? domArtists : apiArtists).join(' ');
+      if (post.tag_string_artist) artistTagCache.set(postId, Promise.resolve(post.tag_string_artist.split(/\s+/)));
+      renderButtons(post);
+    })()
       .catch((error) => {
         console.warn('[Yande.re 中文增强] 详情页下载信息读取失败：', error);
         status.textContent = '图片信息读取失败，请刷新页面重试';
@@ -2810,36 +3985,20 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
     anchor.insertAdjacentElement(anchor === document.body ? 'afterbegin' : 'afterend', toolbar);
     toolbar.insertBefore(makeDanbooruButton('下载大图', id, 'large'), toolbar.querySelector('.yd-post-download-status'));
     toolbar.insertBefore(makeDanbooruButton('下载原图', id, 'original', true), toolbar.querySelector('.yd-post-download-status'));
-  };
-
-  const initDanbooruPreviewSettings = () => {
-    if (document.getElementById('yd-db-preview-settings')) return;
-    const button = document.createElement('button');
-    button.id = 'yd-db-preview-settings'; button.type = 'button';
-    button.innerHTML = '<span class="yd-settings-site-icon yd-site-danbooru">D</span> 预览设置';
-    document.body.appendChild(button);
-    const panel = document.createElement('div');
-    panel.id = 'yd-db-preview-settings-panel';
-    panel.innerHTML = '<section role="dialog" aria-modal="true" aria-label="Danbooru 预览设置">' +
-      '<header><strong><span class="yd-settings-site-icon yd-site-danbooru">D</span> Danbooru · 预览设置</strong><button type="button" data-close aria-label="关闭">×</button></header>' +
-      '<div class="yd-db-preview-setting-row"><label for="yd-db-preview-zoom">预览浮窗窗口倍数（基准 380×460）</label><output>1.0×</output></div>' +
-      '<input id="yd-db-preview-zoom" type="range" min="1" max="4" step="0.25">' +
-      '<p>拖动滑块调整悬停预览外框窗口倍数（1× 为 380×460），加载大图时窗口外框尺寸保持恒定。</p>' +
-      '<footer><button type="button" data-reset>恢复默认</button><button type="button" data-close>完成</button></footer></section>';
-    document.body.appendChild(panel);
-    const range = panel.querySelector('input'), output = panel.querySelector('output');
-    const sync = (value) => {
-      const safe = Math.max(1, Math.min(4, Math.round(Number(value) * 4) / 4));
-      writeJson(STORAGE_KEYS.previewZoom, safe); range.value = String(safe);
-      output.textContent = safe.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + '×';
-    };
-    sync(readJson(STORAGE_KEYS.previewZoom, 1));
-    button.addEventListener('click', () => panel.classList.add('is-open'));
-    panel.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', () => panel.classList.remove('is-open')));
-    panel.addEventListener('click', (event) => { if (event.target === panel) panel.classList.remove('is-open'); });
-    panel.querySelector('[data-reset]').addEventListener('click', () => sync(1));
-    range.addEventListener('input', () => sync(range.value));
-    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') panel.classList.remove('is-open'); });
+    const dbRelBtn = document.createElement('button');
+    dbRelBtn.type = 'button';
+    dbRelBtn.textContent = '父子投稿瀑布流';
+    dbRelBtn.addEventListener('click', async () => {
+      dbRelBtn.disabled = true;
+      try {
+        const post = await fetchDanbooruPost(id).catch(() => ({ id }));
+        const b = danbooruMasonryBrowser || new MasonryBrowser();
+        await b.openParentChildForPost(post);
+      } finally {
+        dbRelBtn.disabled = false;
+      }
+    });
+    toolbar.insertBefore(dbRelBtn, toolbar.querySelector('.yd-post-download-status'));
   };
 
   const findDanbooruPostsSectionAnchor = () => {
@@ -3124,6 +4283,7 @@ ${badgeStart >= 0 ? fullCss.slice(badgeStart) : ''}
       return;
     }
     const browser = new MasonryBrowser();
+    window.__ydActiveMasonryBrowser = browser;
     injectBaseStyles();
     document.querySelectorAll('#post-list-posts > li, #post-list-posts a.thumb, #post-list-posts img.preview').forEach((el) => {
       if (el.hasAttribute('title')) {
