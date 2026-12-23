@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Yande.re, Konachan & Danbooru Plus Max
-// @version      2026.12.16-1534
+// @version      2026.12.23
 // @author       HloYemi
 // @description  Yande.re、Konachan & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
 // @homepage     ~
@@ -2302,12 +2302,35 @@ const saveRatingStates = (ageState, nativeState) => {
 
       const bindCardClick = (container, useRelationList) => {
         container.addEventListener('click', (e) => {
+          if (e.detail > 1) return;
           const card = e.target.closest('.yd-card[data-post-index], .yd-card[data-post-id]');
           if (!card || !container.contains(card)) return;
           const targetList = useRelationList ? this.relationFlatPosts : this.posts;
           const resolvedIdx = resolveCardIndex(card, useRelationList);
           if (resolvedIdx < 0 || resolvedIdx >= targetList.length) return;
-          this.openLightbox(resolvedIdx, targetList);
+          const isGroupAnchor = card.dataset.groupRole === 'parent' && card.closest('.yd-masonry-group-box');
+          if (isGroupAnchor) {
+            if (this._pendingCardClickTimer) clearTimeout(this._pendingCardClickTimer);
+            this._pendingCardClickTimer = window.setTimeout(() => {
+              this._pendingCardClickTimer = null;
+              this.openLightbox(resolvedIdx, targetList);
+            }, 500);
+          } else {
+            this.openLightbox(resolvedIdx, targetList);
+          }
+        });
+        container.addEventListener('dblclick', (e) => {
+          const card = e.target.closest('.yd-card[data-group-role="parent"]');
+          if (!card || !container.contains(card)) return;
+          const box = card.closest('.yd-masonry-group-box');
+          if (!box || typeof box._toggleGroupFn !== 'function') return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (this._pendingCardClickTimer) {
+            clearTimeout(this._pendingCardClickTimer);
+            this._pendingCardClickTimer = null;
+          }
+          box._toggleGroupFn();
         });
         container.addEventListener('auxclick', (e) => {
           if (e.button !== 1) return;
@@ -3211,15 +3234,17 @@ const saveRatingStates = (ageState, nativeState) => {
       }
     }
 
-    buildMixedMasonryUnits() {
+    buildMixedMasonryUnits(startIndex = 0) {
+      const start = Math.max(0, startIndex | 0);
+      const posts = start > 0 ? this.posts.slice(start) : this.posts;
       const postIndexById = new Map();
-      this.posts.forEach((p, idx) => {
-        if (p && p.id) postIndexById.set(Number(p.id), idx);
+      posts.forEach((p, i) => {
+        if (p && p.id) postIndexById.set(Number(p.id), start + i);
       });
 
       const parentToChildren = new Map();
       const postMap = new Map();
-      for (const p of this.posts) {
+      for (const p of posts) {
         if (!p || !p.id) continue;
         const id = Number(p.id);
         postMap.set(id, p);
@@ -3233,7 +3258,7 @@ const saveRatingStates = (ageState, nativeState) => {
       const groupedIds = new Set();
       const groupMembersByAnchorId = new Map();
 
-      for (const p of this.posts) {
+      for (const p of posts) {
         if (!p || !p.id) continue;
         const id = Number(p.id);
         const pid = Number(p.parent_id) || 0;
@@ -3245,7 +3270,7 @@ const saveRatingStates = (ageState, nativeState) => {
         }
       }
 
-      for (const p of this.posts) {
+      for (const p of posts) {
         if (!p || !p.id) continue;
         const id = Number(p.id);
         if (groupedIds.has(id)) continue;
@@ -3263,18 +3288,102 @@ const saveRatingStates = (ageState, nativeState) => {
       }
 
       const units = [];
-      for (let i = 0; i < this.posts.length; i++) {
-        const p = this.posts[i];
+      for (let i = 0; i < posts.length; i++) {
+        const p = posts[i];
         if (!p || !p.id) continue;
         const id = Number(p.id);
         if (groupMembersByAnchorId.has(id)) {
           const g = groupMembersByAnchorId.get(id);
           units.push({ type: 'group', members: g.members, isChildAnchor: g.isChildAnchor });
         } else if (!groupedIds.has(id)) {
-          units.push({ type: 'single', post: p, index: i });
+          units.push({ type: 'single', post: p, index: start + i });
         }
       }
       return units;
+    }
+
+    appendUnitsToColumns(units) {
+      const frags = this._colEls.map(() => document.createDocumentFragment());
+      for (const unit of units) {
+        let minIdx = 0;
+        for (let c = 1; c < this._colRatios.length; c++) {
+          if (this._colRatios[c] < this._colRatios[minIdx]) minIdx = c;
+        }
+
+        if (unit.type === 'group') {
+          const box = document.createElement('div');
+          box.className = `yd-masonry-group-box is-collapsed${unit.isChildAnchor ? ' is-grouped-child' : ''}`;
+          let groupRatio = 0;
+          const created = [];
+          for (const member of unit.members) {
+            const idx = this.posts.indexOf(member);
+            const isParent = Number(member.parent_id || 0) === 0 && Boolean(member.has_children);
+            const badgeText = isParent ? '父' : '子';
+            const { card, heightRatio } = this.createCardElement(member, idx >= 0 ? idx : 0, {
+              isParent,
+              badgeText,
+            });
+            box.appendChild(card);
+            groupRatio += heightRatio;
+            created.push({ card, isParent });
+          }
+          const anchorCard = (created.find((c) => c.isParent) || created[0])?.card || null;
+          if (anchorCard) anchorCard.dataset.groupRole = 'parent';
+          const childCards = created.filter((c) => c.card !== anchorCard).map((c) => c.card);
+          for (const card of childCards) {
+            card.dataset.groupRole = 'child';
+            card.style.display = 'none';
+          }
+          if (childCards.length > 0) {
+            const anchorBox = anchorCard?.querySelector('.yd-card-box') || anchorCard || box;
+            if (anchorBox && anchorBox.style) anchorBox.style.position = 'relative';
+            const parentBadge = anchorBox ? anchorBox.querySelector('.yd-card-role-badge.is-parent') : null;
+            if (parentBadge) parentBadge.style.display = 'none';
+            const toggleBtn = document.createElement('button');
+            toggleBtn.type = 'button';
+            toggleBtn.className = 'yd-btn-ghost yd-group-toggle-badge';
+            toggleBtn.textContent = '展开';
+            toggleBtn.title = '展开子投稿';
+            toggleBtn.style.cssText = 'position:absolute;top:6px;right:6px;z-index:6;padding:2px 8px;font-size:12px;line-height:1.4;cursor:pointer;';
+            const doToggle = () => {
+              const collapsed = box.classList.toggle('is-collapsed');
+              for (const card of childCards) card.style.display = collapsed ? 'none' : '';
+              toggleBtn.textContent = collapsed ? '展开' : '父';
+              toggleBtn.title = collapsed ? '展开子投稿' : '点击折叠子投稿';
+            };
+            box._toggleGroupFn = doToggle;
+            toggleBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              doToggle();
+            });
+            if (anchorBox && typeof anchorBox.appendChild === 'function') anchorBox.appendChild(toggleBtn);
+            else box.appendChild(toggleBtn);
+          }
+          this._colRatios[minIdx] += groupRatio;
+          frags[minIdx].appendChild(box);
+        } else {
+          const { card, heightRatio } = this.createCardElement(unit.post, unit.index);
+          this._colRatios[minIdx] += heightRatio;
+          frags[minIdx].appendChild(card);
+        }
+      }
+
+      for (let c = 0; c < this._colEls.length; c++) {
+        if (frags[c].childNodes.length > 0) {
+          this._colEls[c].appendChild(frags[c]);
+        }
+      }
+    }
+
+    observeImagesInGrid() {
+      this.gridEl.querySelectorAll('img').forEach((img) => {
+        if (this.observer && img.getAttribute('data-src') && !img.getAttribute('src')) {
+          this.observer.observe(img);
+        }
+        if (this.dwellObserver) {
+          this.dwellObserver.observe(img);
+        }
+      });
     }
 
     renderGrid(appendOnly = false) {
@@ -3293,71 +3402,31 @@ const saveRatingStates = (ageState, nativeState) => {
       this.statEl.textContent = `${this.posts.length} Posts`;
 
       const rebuilt = this.ensureColumns(safeColsCount);
-      if (!appendOnly || rebuilt) {
-        if (this.observer) this.observer.disconnect();
-        if (this.dwellObserver) this.dwellObserver.disconnect();
-        this.gridEl.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
-        for (let c = 0; c < this._colEls.length; c++) {
-          this._colEls[c].innerHTML = '';
-          this._colRatios[c] = 0;
-        }
-      } else {
-        for (let c = 0; c < this._colEls.length; c++) {
-          this._colEls[c].innerHTML = '';
-          this._colRatios[c] = 0;
-        }
+      const canIncremental = appendOnly && !rebuilt
+        && typeof this._renderedCount === 'number'
+        && this._renderedCount > 0
+        && this._renderedCount < this.posts.length;
+
+      if (canIncremental) {
+        const startIdx = this._renderedCount;
+        const units = this.buildMixedMasonryUnits(startIdx);
+        this.appendUnitsToColumns(units);
+        this.observeImagesInGrid();
+        this._renderedCount = this.posts.length;
+        return;
       }
 
-      const units = this.buildMixedMasonryUnits();
-      const frags = this._colEls.map(() => document.createDocumentFragment());
-
-      for (const unit of units) {
-        let minIdx = 0;
-        for (let c = 1; c < this._colRatios.length; c++) {
-          if (this._colRatios[c] < this._colRatios[minIdx]) {
-            minIdx = c;
-          }
-        }
-
-        if (unit.type === 'group') {
-          const box = document.createElement('div');
-          box.className = `yd-masonry-group-box${unit.isChildAnchor ? ' is-grouped-child' : ''}`;
-          let groupRatio = 0;
-          for (const member of unit.members) {
-            const idx = this.posts.indexOf(member);
-            const isParent = Number(member.parent_id || 0) === 0 && Boolean(member.has_children);
-            const badgeText = isParent ? '父' : '子';
-            const { card, heightRatio } = this.createCardElement(member, idx >= 0 ? idx : 0, {
-              isParent,
-              badgeText,
-            });
-            box.appendChild(card);
-            groupRatio += heightRatio;
-          }
-          this._colRatios[minIdx] += groupRatio;
-          frags[minIdx].appendChild(box);
-        } else {
-          const { card, heightRatio } = this.createCardElement(unit.post, unit.index);
-          this._colRatios[minIdx] += heightRatio;
-          frags[minIdx].appendChild(card);
-        }
-      }
-
+      if (this.observer) this.observer.disconnect();
+      if (this.dwellObserver) this.dwellObserver.disconnect();
+      this.gridEl.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
       for (let c = 0; c < this._colEls.length; c++) {
-        if (frags[c].childNodes.length > 0) {
-          this._colEls[c].appendChild(frags[c]);
-        }
+        this._colEls[c].innerHTML = '';
+        this._colRatios[c] = 0;
       }
 
-      this.gridEl.querySelectorAll('img').forEach((img) => {
-        if (this.observer && img.getAttribute('data-src') && !img.getAttribute('src')) {
-          this.observer.observe(img);
-        }
-        if (this.dwellObserver) {
-          this.dwellObserver.observe(img);
-        }
-      });
-
+      const units = this.buildMixedMasonryUnits(0);
+      this.appendUnitsToColumns(units);
+      this.observeImagesInGrid();
       this._renderedCount = this.posts.length;
     }
 
