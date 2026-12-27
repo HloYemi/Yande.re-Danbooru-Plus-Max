@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Yande.re, Konachan & Danbooru Plus Max
-// @version      2026.12.23
+// @version      2026.12.27
 // @author       HloYemi
 // @description  Yande.re、Konachan & Danbooru Plus Max：瀑布流、图片预览、内容分级与下载增强
 // @homepage     ~
@@ -41,6 +41,10 @@
     lightBlur: 'yd_light_blur',
     cols: 'yd_masonry_cols',
     previewZoom: 'yd_hover_preview_zoom',
+    showCardDownload: 'yd_show_card_download',
+    groupAutoExpand: 'yd_group_auto_expand',
+    groupFetchEnabled: 'yd_group_fetch_enabled',
+    groupStyle: 'yd_group_style',
   };
 
   const readJson = (key, fallback) => {
@@ -213,43 +217,114 @@
     }
   });
 
-  const triggerPostDownload = async (url, post) => {
+const ydDownloadQueue = {
+  tasks: [],
+  running: false,
+  nextId: 1,
+  listeners: new Set(),
+  add(task) {
+    const item = {
+      id: this.nextId++,
+      status: 'pending',
+      cancelled: false,
+      error: null,
+      ...task,
+    };
+    this.tasks.push(item);
+    this.emit();
+    this.run();
+    return item;
+  },
+  remove(id) {
+    const idx = this.tasks.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    const t = this.tasks[idx];
+    if (t.status === 'running') {
+      t.cancelled = true;
+    } else {
+      this.tasks.splice(idx, 1);
+    }
+    this.emit();
+  },
+  clearFinished() {
+    this.tasks = this.tasks.filter((t) => t.status === 'pending' || t.status === 'running');
+    this.emit();
+  },
+  on(fn) { this.listeners.add(fn); },
+  off(fn) { this.listeners.delete(fn); },
+  emit() {
+    for (const fn of this.listeners) {
+      try { fn(this.tasks); } catch (e) { console.warn(e); }
+    }
+  },
+  async run() {
+    if (this.running) return;
+    const next = this.tasks.find((t) => t.status === 'pending' && !t.cancelled);
+    if (!next) { this.running = false; return; }
+    this.running = true;
+    next.status = 'running';
+    this.emit();
+    try {
+      const result = await triggerDownload(next.url, next.baseName);
+      if (next.cancelled) {
+        next.status = 'cancelled';
+      } else {
+        next.status = 'done';
+        next.filename = result?.filename || next.baseName;
+      }
+    } catch (error) {
+      if (next.cancelled) {
+        next.status = 'cancelled';
+      } else {
+        next.status = 'error';
+        next.error = error?.message || '下载失败';
+      }
+    }
+    this.running = false;
+    this.emit();
+    this.run();
+  },
+};
+
+const triggerPostDownload = async (url, post) => {
+  if (!url) throw new Error('下载地址不存在');
+  const artists = await getPostArtistTags(post);
+  return triggerDownload(url, buildDownloadName(post, artists));
+};
+
+const runDownloadButton = async (button, url, post) => {
+  if (!button || button.disabled || button.dataset.ydDownloading === '1') return;
+  button.dataset.ydDownloading = '1';
+  const originalHTML = button.dataset.originalHTML || button.innerHTML;
+  button.dataset.originalHTML = originalHTML;
+  button.disabled = true;
+  button.classList.add('yd-download-busy');
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = '加入下载列表';
+  try {
     if (!url) throw new Error('下载地址不存在');
     const artists = await getPostArtistTags(post);
-    return triggerDownload(url, buildDownloadName(post, artists));
-  };
-
-  const runDownloadButton = async (button, url, post) => {
-    if (!button || button.disabled || button.dataset.ydDownloading === '1') return;
-    button.dataset.ydDownloading = '1';
-    const originalHTML = button.dataset.originalHTML || button.innerHTML;
-    button.dataset.originalHTML = originalHTML;
-    button.disabled = true;
-    button.classList.add('yd-download-busy');
-    button.setAttribute('aria-busy', 'true');
-    button.textContent = '准备下载…';
-    try {
-      const result = await triggerPostDownload(url, post);
-      button.classList.remove('yd-download-busy');
-      button.classList.add('yd-download-done');
-      button.textContent = result?.completed ? '下载完成' : '已交给浏览器';
-      button.title = result?.filename || '';
-    } catch (error) {
-      console.warn('[Yande.re 中文增强] 下载失败：', error);
-      button.classList.remove('yd-download-busy');
-      button.classList.add('yd-download-error');
-      button.textContent = '下载失败，重试';
-    } finally {
-      button.removeAttribute('aria-busy');
-      window.setTimeout(() => {
-        button.disabled = false;
-        delete button.dataset.ydDownloading;
-        button.classList.remove('yd-download-done', 'yd-download-error', 'yd-download-busy');
-        button.innerHTML = originalHTML;
-      }, 1800);
-    }
-  };
-
+    const baseName = buildDownloadName(post, artists);
+    ydDownloadQueue.add({ url, baseName, label: `#${post?.id ?? 'unknown'}` });
+    button.classList.remove('yd-download-busy');
+    button.classList.add('yd-download-done');
+    button.textContent = '已加入下载列表';
+    button.title = baseName;
+  } catch (error) {
+    console.warn('[Yande.re 中文增强] 加入下载列表失败：', error);
+    button.classList.remove('yd-download-busy');
+    button.classList.add('yd-download-error');
+    button.textContent = '加入失败，重试';
+  } finally {
+    button.removeAttribute('aria-busy');
+    window.setTimeout(() => {
+      button.disabled = false;
+      delete button.dataset.ydDownloading;
+      button.classList.remove('yd-download-done', 'yd-download-error', 'yd-download-busy');
+      button.innerHTML = originalHTML;
+    }, 1800);
+  }
+};
   const crossSitePostCache = new Map();
 
   const resolveTargetSiteMeta = (card, fallbackIsDanbooru = false) => {
@@ -2089,7 +2164,7 @@ const saveRatingStates = (ageState, nativeState) => {
             <option value="normal" selected>常规瀑布流</option>
             <option value="parent-child">父子分组</option>
           </select>
-          <button type="button" class="yd-btn-ghost" data-action="load-prev-page" title="向上加载更早/前一页内容">加载上一页</button>
+
           <button type="button" class="yd-btn-ghost" data-action="refresh-relations" title="重新补全并刷新父子投稿分组">刷新父子组</button>
           <select class="yd-select" data-role="cols" aria-label="列数">
             ${[2, 3, 4, 5, 6, 8, 10, 12]
@@ -2100,8 +2175,36 @@ const saveRatingStates = (ageState, nativeState) => {
             <input type="checkbox" data-role="light-blur">
             <span>模糊加载</span>
           </label>
+          <label class="yd-blur-toggle" title="显示/隐藏卡片右下角下载按钮">
+            <input type="checkbox" data-role="card-download-toggle">
+            <span>卡片下载按钮</span>
+          </label>
+          <details class="yd-group-settings-menu">
+            <summary class="yd-btn-ghost">父子组设置 ▾</summary>
+            <div class="yd-group-settings-panel">
+              <label><input type="checkbox" data-role="group-auto-expand"> 自动展开</label>
+              <label>样式
+                <select class="yd-select" data-role="group-style">
+                  <option value="vertical">竖列</option>
+                  <option value="horizontal">自动成组</option>
+                  <option value="coord" selected>坐标系</option>
+                </select>
+              </label>
+            </div>
+          </details>
           <span class="yd-spacer"></span>
-          <span class="yd-ver">v3.5.0</span>
+          <button type="button" class="yd-btn-ghost yd-download-list-btn" data-action="toggle-download-list" title="下载列表">
+            <span>下载列表</span>
+            <span class="yd-dl-count" data-role="dl-count">0</span>
+          </button>
+        </div>
+        <div class="yd-download-panel" data-role="download-panel" hidden>
+          <div class="yd-download-panel-head">
+            <span class="yd-download-panel-title">下载列表</span>
+            <button type="button" class="yd-btn-ghost" data-action="clear-download-done">清空已完成</button>
+            <button type="button" class="yd-btn-ghost" data-action="close-download-panel"></button>
+          </div>
+          <div class="yd-download-panel-list" data-role="download-list"></div>
         </div>
         <div class="yd-masonry-scroll" data-role="scroll">
           <div class="yd-masonry-grid" data-role="grid"></div>
@@ -2199,8 +2302,91 @@ const saveRatingStates = (ageState, nativeState) => {
   .yd-action-segment svg { width: 16px; height: 16px; }
   .yd-action-segment span { font-size: 9px; }
 }
+.yd-download-panel {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  z-index: 70;
+  width: min(420px, 92vw);
+  max-height: 70vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: rgba(20, 20, 24, 0.96);
+  border: 1px solid var(--yd-border, rgba(255,255,255,0.14));
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  color: var(--yd-text, #eee);
+  font-size: 12px;
+}
+.yd-download-panel[hidden] { display: none; }
+.yd-download-panel-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+.yd-download-panel-title { flex: 1; font-weight: 600; }
+.yd-download-panel-list { overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.yd-download-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.04); }
+.yd-download-row-status { flex: 0 0 auto; min-width: 46px; font-size: 11px; opacity: 0.85; }
+.yd-download-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yd-download-row-remove { flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.yd-download-row-remove:hover { background: rgba(255,255,255,0.12); }
+.yd-download-row.is-done .yd-download-row-status { color: #6bd68a; }
+.yd-download-row.is-error .yd-download-row-status { color: #f27a7a; }
+.yd-download-row.is-running .yd-download-row-status { color: #ffd166; }
+.yd-download-row.is-cancelled .yd-download-row-status { color: #999; }
+.yd-download-empty { padding: 12px; text-align: center; opacity: 0.7; }
+.yd-dl-count { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px; background: rgba(255,255,255,0.14); font-size: 11px; line-height: 16px; text-align: center; }
+.yd-dl-count.is-active { background: var(--yd-accent, #ee8888); color: #fff; }
+.yd-card-download-btn { position: absolute; right: 4px; bottom: 4px; z-index: 5; width: 22px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.35); border-radius: 5px; background: rgba(20, 20, 20, 0.55); color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; opacity: 0.75; transition: opacity .15s ease, background-color .15s ease; }
+.yd-card-download-btn:hover { opacity: 1; background: rgba(20, 20, 20, 0.85); }
+.yd-card-download-btn.is-queued { background: rgba(107, 214, 138, 0.85); }
+.yd-card-download-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.yd-masonry-overlay:not(.yd-show-card-download) .yd-card-download-btn { display: none; }
       `;
       document.head.appendChild(actionBarStyle);
+
+      const masonryGroupStyle = document.createElement('style');
+      masonryGroupStyle.id = 'yd-masonry-group-style';
+      masonryGroupStyle.textContent = `
+.yd-card-role-badge { font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,0.45); }
+.yd-card-role-badge.is-parent { background: rgba(238, 136, 136, 0.94) !important; color: #fff !important; }
+.yd-card-role-badge.is-child { background: rgba(107, 214, 138, 0.92) !important; color: #fff !important; }
+.yd-masonry-group-box { --yd-group-color: #ee8888; border: 3px solid var(--yd-group-color) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--yd-group-color) 22%, transparent) !important; border-radius: 12px !important; box-sizing: border-box; background: color-mix(in srgb, var(--yd-group-color) 8%, transparent); padding: 6px; position: relative; }
+.yd-masonry-group-box.is-grouped-child { border-style: dashed !important; }
+.yd-group-children { width: 100%; box-sizing: border-box; }
+.yd-group-children > .yd-card { width: 100%; }
+.yd-group-children.yd-group-style-vertical { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.yd-group-children.yd-group-style-vertical > .yd-card { width: 100%; }
+.yd-group-children.yd-group-style-horizontal { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+.yd-group-children.yd-group-style-horizontal > .yd-card { width: 100%; }
+.yd-masonry-grid { position: relative; }
+.yd-coord-outline-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; overflow: visible; }
+.yd-coord-outline-path { fill: color-mix(in srgb, var(--yd-group-color) 6%, transparent); stroke: var(--yd-group-color); stroke-width: 3; stroke-linejoin: round; }
+.yd-coord-spacer { width: 100%; pointer-events: none; }
+.yd-card[data-group-role="parent"] { position: relative; }
+.yd-group-settings-menu { position: relative; }
+.yd-group-settings-menu > summary { list-style: none; cursor: pointer; user-select: none; }
+.yd-group-settings-menu > summary::-webkit-details-marker { display: none; }
+.yd-group-settings-menu[open] > summary { background: rgba(255,255,255,0.1); }
+.yd-group-settings-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  z-index: 60;
+  min-width: 220px;
+  padding: 8px 10px;
+  background: rgba(20, 20, 24, 0.96);
+  border: 1px solid var(--yd-border, rgba(255,255,255,0.14));
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--yd-text, #eee);
+}
+.yd-group-settings-panel label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.yd-group-settings-panel select { flex: 1; }
+`;
+      document.head.appendChild(masonryGroupStyle);
 
       this.overlay = overlay;
       this.scrollArea = overlay.querySelector('[data-role="scroll"]');
@@ -2259,10 +2445,7 @@ const saveRatingStates = (ageState, nativeState) => {
         }
         this.renderGrid(false);
       });
-      this.prevPageBtn = overlay.querySelector('[data-action="load-prev-page"]');
-      this.prevPageBtn?.addEventListener('click', () => {
-        this.fetchPrevPage();
-      });
+
       this.refreshRelationBtn?.addEventListener('click', async () => {
         await this.ensureParentChildGroups(true);
         this.renderGrid();
@@ -2273,11 +2456,112 @@ const saveRatingStates = (ageState, nativeState) => {
         this.renderGrid();
       });
 
+      const cardDownloadToggle = overlay.querySelector('[data-role="card-download-toggle"]');
+      const initShowCardDownload = Boolean(readJson(STORAGE_KEYS.showCardDownload, true));
+      if (cardDownloadToggle) {
+        cardDownloadToggle.checked = initShowCardDownload;
+        overlay.classList.toggle('yd-show-card-download', initShowCardDownload);
+        cardDownloadToggle.addEventListener('change', () => {
+          const v = cardDownloadToggle.checked;
+          writeJson(STORAGE_KEYS.showCardDownload, v);
+          overlay.classList.toggle('yd-show-card-download', v);
+        });
+      }
+      const groupAutoExpandToggle = overlay.querySelector('[data-role="group-auto-expand"]');
+      const initGroupAutoExpand = Boolean(readJson(STORAGE_KEYS.groupAutoExpand, false));
+      if (groupAutoExpandToggle) {
+        groupAutoExpandToggle.checked = initGroupAutoExpand;
+        groupAutoExpandToggle.addEventListener('change', () => {
+          const v = groupAutoExpandToggle.checked;
+          writeJson(STORAGE_KEYS.groupAutoExpand, v);
+          if (this.viewMode !== 'parent-child') this.renderGrid(false);
+        });
+      }
+      const groupStyleSelect = overlay.querySelector('[data-role="group-style"]');
+      if (groupStyleSelect) {
+        const validStyles = ['vertical', 'horizontal', 'coord'];
+        let initGroupStyle = String(readJson(STORAGE_KEYS.groupStyle, 'horizontal') || 'horizontal');
+        if (!validStyles.includes(initGroupStyle)) initGroupStyle = 'horizontal';
+        groupStyleSelect.value = initGroupStyle;
+        groupStyleSelect.addEventListener('change', () => {
+          const v = validStyles.includes(groupStyleSelect.value) ? groupStyleSelect.value : 'horizontal';
+          writeJson(STORAGE_KEYS.groupStyle, v);
+          if (this.viewMode !== 'parent-child') this.renderGrid(false);
+        });
+      }
+
+      const downloadPanel = overlay.querySelector('[data-role="download-panel"]');
+      const downloadList = overlay.querySelector('[data-role="download-list"]');
+      const dlCountEl = overlay.querySelector('[data-role="dl-count"]');
+      const toggleDlBtn = overlay.querySelector('[data-action="toggle-download-list"]');
+      if (toggleDlBtn && downloadPanel) {
+        toggleDlBtn.addEventListener('click', () => {
+          downloadPanel.hidden = !downloadPanel.hidden;
+        });
+      }
+      downloadPanel?.querySelector('[data-action="close-download-panel"]')?.addEventListener('click', () => {
+        downloadPanel.hidden = true;
+      });
+      downloadPanel?.querySelector('[data-action="clear-download-done"]')?.addEventListener('click', () => {
+        if (typeof ydDownloadQueue !== 'undefined') ydDownloadQueue.clearFinished();
+      });
+
+      const statusText = { pending: '等待中', running: '下载中', done: '已完成', error: '失败', cancelled: '已取消' };
+      const renderDownloadPanel = () => {
+        if (!downloadList || !dlCountEl) return;
+        const tasks = (typeof ydDownloadQueue !== 'undefined' && ydDownloadQueue.tasks) ? ydDownloadQueue.tasks : [];
+        const active = tasks.filter((t) => t.status === 'pending' || t.status === 'running').length;
+        dlCountEl.textContent = String(tasks.length);
+        dlCountEl.classList.toggle('is-active', active > 0);
+        downloadList.innerHTML = '';
+        if (!tasks.length) {
+          const empty = document.createElement('div');
+          empty.className = 'yd-download-empty';
+          empty.textContent = '暂无下载任务';
+          downloadList.appendChild(empty);
+          return;
+        }
+        for (const task of tasks) {
+          const row = document.createElement('div');
+          row.className = `yd-download-row is-${task.status}`;
+          const statusEl = document.createElement('span');
+          statusEl.className = 'yd-download-row-status';
+          statusEl.textContent = statusText[task.status] || task.status;
+          const nameEl = document.createElement('span');
+          nameEl.className = 'yd-download-row-name';
+          nameEl.textContent = task.label || task.baseName || '';
+          nameEl.title = task.baseName || '';
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'yd-download-row-remove';
+          removeBtn.textContent = '';
+          removeBtn.title = task.status === 'running' ? '取消' : '移除';
+          removeBtn.addEventListener('click', () => {
+            if (typeof ydDownloadQueue !== 'undefined') ydDownloadQueue.remove(task.id);
+          });
+          row.append(statusEl, nameEl, removeBtn);
+          downloadList.appendChild(row);
+        }
+      };
+      if (typeof ydDownloadQueue !== 'undefined') {
+        ydDownloadQueue.on(renderDownloadPanel);
+      }
+      renderDownloadPanel();
+
       this.loadObserver = new IntersectionObserver((entries) => {
         if (!this.isOpen || this.loading || this.noMore) return;
         if (entries.some((entry) => entry.isIntersecting)) this.fetchPage(false);
       }, { root: this.scrollArea, rootMargin: '900px 0px' });
       this.loadObserver.observe(this.footerEl);
+
+      this._scrollLoadHandler = () => {
+        if (this._scrollLoadRaf) return;
+        this._scrollLoadRaf = requestAnimationFrame(() => {
+          this._scrollLoadRaf = null;
+          if (typeof this.tryLoadMore === 'function') this.tryLoadMore();
+        });
+      };
+      this.scrollArea.addEventListener('scroll', this._scrollLoadHandler, { passive: true });
 
       const resolveCardIndex = (card, useRelationList) => {
         const rawIdx = Number(card.dataset.postIndex);
@@ -2435,16 +2719,7 @@ const saveRatingStates = (ageState, nativeState) => {
     }
 
     updatePrevPageButton() {
-      if (!this.prevPageBtn) return;
-      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
-      const canPrev = !isSimilarPage && this.minLoadedPage > 1;
-      this.prevPageBtn.disabled = !canPrev || this.prevLoading;
-      this.prevPageBtn.title = canPrev
-        ? `加载第 ${this.minLoadedPage - 1} 页内容`
-        : '已是第 1 页，没有更早页面';
-      this.prevPageBtn.textContent = this.prevLoading
-        ? '加载上一页…'
-        : (canPrev ? `加载上一页 (P${this.minLoadedPage - 1})` : '已到第 1 页');
+      return;
     }
 
     syncFilterButtons() {
@@ -2482,7 +2757,9 @@ const saveRatingStates = (ageState, nativeState) => {
         await this.fetchPage(true);
       }
       this.updatePrevPageButton();
-      await this.ensureParentChildGroups(false);
+      if (this.viewMode === 'parent-child') {
+        await this.ensureParentChildGroups(false);
+      }
       this.renderGrid(false);
       if (this.loadObserver && this.footerEl) {
         this.loadObserver.unobserve(this.footerEl);
@@ -2719,81 +2996,43 @@ const saveRatingStates = (ageState, nativeState) => {
         this.updatePrevPageButton();
         if (this.isOpen && !this.noMore) {
           requestAnimationFrame(() => {
-            if (!this.isOpen || this.loading || this.noMore) return;
-            const footerRect = this.footerEl.getBoundingClientRect();
-            const scrollRect = this.scrollArea.getBoundingClientRect();
-            if (footerRect.top <= scrollRect.bottom + 900) this.fetchPage(false);
+            if (typeof this.tryLoadMore === 'function') this.tryLoadMore();
           });
         }
       }
     }
 
+    tryLoadMore() {
+      if (!this.isOpen || this.loading || this.noMore) return;
+      if (!this.scrollArea) return;
+      const scrollRect = this.scrollArea.getBoundingClientRect();
+      const threshold = scrollRect.bottom + 900;
+      let cols;
+      if (this.viewMode === 'parent-child') {
+        cols = this.groupsContainer ? this.groupsContainer.querySelectorAll('.yd-masonry-col') : [];
+      } else {
+        cols = this._colEls || [];
+      }
+      let hasAnyCol = false;
+      for (const col of cols) {
+        if (col && col.firstElementChild) { hasAnyCol = true; break; }
+      }
+      if (!hasAnyCol) return;
+      for (const col of cols) {
+        if (!col || !col.firstElementChild) continue;
+        if (col.getBoundingClientRect().bottom <= threshold) {
+          this.fetchPage(false);
+          return;
+        }
+      }
+    }
+
+    tryLoadPrev() {
+      return;
+    }
+
     async fetchPrevPage() {
-      const isSimilarPage = /similar|iqdb/i.test(location.pathname);
-      if (isSimilarPage || this.prevLoading || this.minLoadedPage <= 1) {
-        this.updatePrevPageButton();
-        return;
-      }
-      const targetPage = this.minLoadedPage - 1;
-      this.prevLoading = true;
-      this.updatePrevPageButton();
-      if (this.footerEl) this.footerEl.textContent = `正在加载第 ${targetPage} 页…`;
-      try {
-        const apiParams = new URLSearchParams();
-        if (this.isDanbooru) {
-          const tags = this.params.get('tags');
-          if (tags) apiParams.set('tags', tags);
-          apiParams.set('limit', '100');
-          apiParams.set('page', String(targetPage));
-        } else {
-          for (const [key, value] of this.params.entries()) {
-            if (key === 'commit') continue;
-            apiParams.append(key, value);
-          }
-          apiParams.set('page', String(targetPage));
-          if (!apiParams.has('api_version')) apiParams.set('api_version', '2');
-        }
-        let apiPath = this.isDanbooru ? '/posts.json' : `${location.pathname.replace(/\/post(?:\/index)?$/i, '/post').replace(/\/+$/, '') || '/post'}.json`;
-        if (!this.isDanbooru && /^\/post(?:\/index)?$/i.test(location.pathname)) {
-          apiPath = '/post.json';
-        }
-        const apiUrl = `${location.origin}${apiPath}?${apiParams.toString()}`;
-        let res = await fetch(apiUrl, { credentials: 'same-origin' });
-        if (!res.ok && !this.isDanbooru && apiPath !== '/post.json') {
-          res = await fetch(`${location.origin}/post.json?${apiParams.toString()}`, { credentials: 'same-origin' });
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const payload = await res.json();
-        const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.posts) ? payload.posts : []);
-        const prepended = [];
-        for (const item of list) {
-          if (!item || typeof item !== 'object') continue;
-          const uniqueKey = item._uniqueKey || `${item._siteHost || location.hostname}#${item.id}`;
-          if (this.seenIds.has(uniqueKey) || (!item._isForeignSite && this.seenIds.has(item.id))) continue;
-          this.seenIds.add(uniqueKey);
-          this.seenIds.add(item.id);
-          prepended.push(item);
-        }
-        if (prepended.length > 0) {
-          this.posts = [...prepended, ...this.posts];
-        }
-        this.minLoadedPage = targetPage;
-        if (this.viewMode === 'parent-child') {
-          await this.ensureParentChildGroups(false);
-        }
-        if (this.isOpen) {
-          this.renderGrid(false);
-        }
-        if (this.footerEl) {
-          this.footerEl.textContent = this.noMore ? '没有更多内容' : '继续滚动以加载更多';
-        }
-      } catch (err) {
-        console.warn('[Yande.re 中文增强·高性能瀑布流] 加载上一页失败:', err);
-        if (this.footerEl) this.footerEl.textContent = '加载上一页失败，可再次点击“加载上一页”';
-      } finally {
-        this.prevLoading = false;
-        this.updatePrevPageButton();
-      }
+      return;
     }
 
     ensureColumns(safeColsCount) {
@@ -2946,6 +3185,7 @@ const saveRatingStates = (ageState, nativeState) => {
     }
 
     async ensureParentChildGroups(force = false) {
+      if (!force && this.viewMode !== 'parent-child') return;
       const seedIds = [...this._relationSeedIds || []];
       const existingGroupIds = this.relationGroups.flatMap((g) => (g.members || []).map((m) => m?.id)).filter(Boolean);
       const sourcePosts = this.posts.length > 0
@@ -2962,7 +3202,6 @@ const saveRatingStates = (ageState, nativeState) => {
         this.refreshRelationBtn.disabled = true;
         this.refreshRelationBtn.textContent = '刷新中…';
       }
-      if (this.footerEl) this.footerEl.textContent = '正在分析并补全父子投稿关系…';
       try {
         const preservedSeeds = force
           ? [...new Set([...seedIds, ...existingGroupIds, ...[...this.relationPostsMap.keys()].filter((id) => !this.posts.some((p) => Number(p?.id) === Number(id)))])]
@@ -3077,6 +3316,22 @@ const saveRatingStates = (ageState, nativeState) => {
         box.appendChild(topRightBadge);
       }
 
+      if (box.style) box.style.position = 'relative';
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'yd-card-download-btn';
+      dlBtn.title = '加入下载列表';
+      dlBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>';
+      dlBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        this.queueCardDownload(post, dlBtn);
+      });
+      dlBtn.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      box.appendChild(dlBtn);
       card.appendChild(box);
 
       if (options.footnote) {
@@ -3111,7 +3366,7 @@ const saveRatingStates = (ageState, nativeState) => {
       this.groupsContainer.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
       this.groupsContainer.innerHTML = '';
 
-      this.statEl.textContent = `${this.relationGroups.length} 组 · ${this.relationFlatPosts.length} Posts`;
+      this.statEl.textContent = `${this.relationGroups.length} 组  ${this.relationFlatPosts.length} Posts`;
 
       if (!this.relationGroups.length) {
         const empty = document.createElement('div');
@@ -3136,7 +3391,7 @@ const saveRatingStates = (ageState, nativeState) => {
         head.className = 'yd-parent-group-head';
         head.innerHTML = `
           <span class="yd-parent-group-title">父子组 #${group.rootId}</span>
-          <span class="yd-parent-group-meta">${hasRoot ? '1 父投稿' : '父投稿未拉取'} · ${childCount} 子投稿 · 共 ${totalCount} 张</span>
+          <span class="yd-parent-group-meta">${hasRoot ? '1 父投稿' : '父投稿未拉取'}  ${childCount} 子投稿  共 ${totalCount} 张</span>
         `;
 
         const actions = document.createElement('div');
@@ -3188,7 +3443,7 @@ const saveRatingStates = (ageState, nativeState) => {
           const badgeText = isParent ? '父' : '子';
           const footnote = isParent
             ? `父投稿 #${member.id}`
-            : `子投稿 #${member.id} · 父 #${member._relationRootId}`;
+            : `子投稿 #${member.id}  父 #${member._relationRootId}`;
           const flatIdx = this.relationFlatPosts.indexOf(member);
           const cardIdx = flatIdx >= 0 ? flatIdx : (typeof member._flatIndex === 'number' ? member._flatIndex : mIdx);
           const { card, heightRatio } = this.createCardElement(member, cardIdx, {
@@ -3234,13 +3489,10 @@ const saveRatingStates = (ageState, nativeState) => {
       }
     }
 
-    buildMixedMasonryUnits(startIndex = 0) {
+    buildMixedMasonryUnits(startIndex = 0, endIndex = null) {
       const start = Math.max(0, startIndex | 0);
-      const posts = start > 0 ? this.posts.slice(start) : this.posts;
-      const postIndexById = new Map();
-      posts.forEach((p, i) => {
-        if (p && p.id) postIndexById.set(Number(p.id), start + i);
-      });
+      const end = endIndex == null ? this.posts.length : Math.max(start, endIndex | 0);
+      const posts = this.posts.slice(start, end);
 
       const parentToChildren = new Map();
       const postMap = new Map();
@@ -3266,7 +3518,7 @@ const saveRatingStates = (ageState, nativeState) => {
         if (pid === 0 && children.length > 0) {
           const members = [p, ...children];
           members.forEach((m) => groupedIds.add(Number(m.id)));
-          groupMembersByAnchorId.set(id, { members, isChildAnchor: false });
+          groupMembersByAnchorId.set(id, { members, isChildAnchor: false, parentId: id });
         }
       }
 
@@ -3281,8 +3533,13 @@ const saveRatingStates = (ageState, nativeState) => {
             .sort((a, b) => Number(a.id) - Number(b.id));
           if (siblings.length > 0 && Number(siblings[0].id) === id) {
             const members = postMap.has(pid) ? [postMap.get(pid), ...siblings] : siblings;
-            members.forEach((m) => groupedIds.add(Number(m.id)));
-            groupMembersByAnchorId.set(id, { members, isChildAnchor: !postMap.has(pid) });
+            if (members.length >= 2) {
+
+              members.forEach((m) => groupedIds.add(Number(m.id)));
+
+              groupMembersByAnchorId.set(id, { members, isChildAnchor: !postMap.has(pid), parentId: pid });
+
+            }
           }
         }
       }
@@ -3294,7 +3551,7 @@ const saveRatingStates = (ageState, nativeState) => {
         const id = Number(p.id);
         if (groupMembersByAnchorId.has(id)) {
           const g = groupMembersByAnchorId.get(id);
-          units.push({ type: 'group', members: g.members, isChildAnchor: g.isChildAnchor });
+          units.push({ type: 'group', members: g.members, isChildAnchor: g.isChildAnchor, parentId: g.parentId });
         } else if (!groupedIds.has(id)) {
           units.push({ type: 'single', post: p, index: start + i });
         }
@@ -3302,77 +3559,285 @@ const saveRatingStates = (ageState, nativeState) => {
       return units;
     }
 
-    appendUnitsToColumns(units) {
-      const frags = this._colEls.map(() => document.createDocumentFragment());
-      for (const unit of units) {
-        let minIdx = 0;
-        for (let c = 1; c < this._colRatios.length; c++) {
-          if (this._colRatios[c] < this._colRatios[minIdx]) minIdx = c;
+    createUnitElement(unit) {
+      if (unit.type === 'group') {
+        const autoExpand = Boolean(readJson(STORAGE_KEYS.groupAutoExpand, false));
+        const box = document.createElement('div');
+        box.className = `yd-masonry-group-box${autoExpand ? '' : ' is-collapsed'}${unit.isChildAnchor ? ' is-grouped-child' : ''}`;
+
+        const groupParentId = Number(unit.parentId) || 0;
+        const isParentPost = (m) => Number(m.id) === groupParentId;
+        const ordered = [
+          ...unit.members.filter(isParentPost),
+          ...unit.members.filter((m) => !isParentPost(m)).sort((a, b) => Number(a.id) - Number(b.id)),
+        ];
+        const anchorMember = ordered[0] || null;
+        const childMembers = ordered.slice(1);
+        const hasChildren = childMembers.length > 0;
+
+        const validStyles = ['vertical', 'horizontal'];
+        let groupStyle = String(readJson(STORAGE_KEYS.groupStyle, 'coord') || 'coord');
+        if (!validStyles.includes(groupStyle)) groupStyle = 'horizontal';
+
+        let anchorCard = null;
+        let anchorRatio = 0;
+        if (anchorMember) {
+          const idx = this.posts.indexOf(anchorMember);
+          const isP = isParentPost(anchorMember);
+          const { card, heightRatio } = this.createCardElement(anchorMember, idx >= 0 ? idx : 0, {
+            isParent: isP,
+            badgeText: isP ? '父' : '子',
+          });
+          if (isP) card.dataset.groupRole = 'parent';
+          box.appendChild(card);
+          anchorCard = card;
+          anchorRatio = heightRatio;
         }
 
-        if (unit.type === 'group') {
-          const box = document.createElement('div');
-          box.className = `yd-masonry-group-box is-collapsed${unit.isChildAnchor ? ' is-grouped-child' : ''}`;
-          let groupRatio = 0;
-          const created = [];
-          for (const member of unit.members) {
-            const idx = this.posts.indexOf(member);
-            const isParent = Number(member.parent_id || 0) === 0 && Boolean(member.has_children);
-            const badgeText = isParent ? '父' : '子';
-            const { card, heightRatio } = this.createCardElement(member, idx >= 0 ? idx : 0, {
-              isParent,
-              badgeText,
+        let childrenWrap = null;
+        let childrenRatio = 0;
+        if (hasChildren) {
+          childrenWrap = document.createElement('div');
+          childrenWrap.className = `yd-group-children yd-group-style-${groupStyle}`;
+          for (const cm of childMembers) {
+            const idx = this.posts.indexOf(cm);
+            const { card, heightRatio } = this.createCardElement(cm, idx >= 0 ? idx : 0, {
+              isParent: false,
+              badgeText: '子',
             });
-            box.appendChild(card);
-            groupRatio += heightRatio;
-            created.push({ card, isParent });
-          }
-          const anchorCard = (created.find((c) => c.isParent) || created[0])?.card || null;
-          if (anchorCard) anchorCard.dataset.groupRole = 'parent';
-          const childCards = created.filter((c) => c.card !== anchorCard).map((c) => c.card);
-          for (const card of childCards) {
             card.dataset.groupRole = 'child';
-            card.style.display = 'none';
+            childrenWrap.appendChild(card);
+            childrenRatio += heightRatio;
           }
-          if (childCards.length > 0) {
-            const anchorBox = anchorCard?.querySelector('.yd-card-box') || anchorCard || box;
-            if (anchorBox && anchorBox.style) anchorBox.style.position = 'relative';
-            const parentBadge = anchorBox ? anchorBox.querySelector('.yd-card-role-badge.is-parent') : null;
+          box.appendChild(childrenWrap);
+
+          const expandedText = unit.isChildAnchor ? '收起' : '父';
+          const collapsedText = '展开';
+          const toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'yd-btn-ghost yd-group-toggle-badge';
+          toggleBtn.textContent = autoExpand ? expandedText : collapsedText;
+          toggleBtn.title = autoExpand ? '点击折叠子投稿' : '展开子投稿';
+          toggleBtn.style.cssText = 'position:absolute;top:6px;right:6px;z-index:6;padding:2px 8px;font-size:12px;line-height:1.4;cursor:pointer;';
+          const doToggle = () => {
+            const collapsed = box.classList.toggle('is-collapsed');
+            toggleBtn.textContent = collapsed ? collapsedText : expandedText;
+            toggleBtn.title = collapsed ? '展开子投稿' : '点击折叠子投稿';
+          };
+          box._toggleGroupFn = doToggle;
+          toggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            doToggle();
+          });
+
+          const anchorBox = anchorCard?.querySelector('.yd-card-box') || anchorCard || box;
+          if (anchorBox && anchorBox.style) {
+            anchorBox.style.position = 'relative';
+            const parentBadge = anchorBox.querySelector('.yd-card-role-badge.is-parent');
             if (parentBadge) parentBadge.style.display = 'none';
-            const toggleBtn = document.createElement('button');
-            toggleBtn.type = 'button';
-            toggleBtn.className = 'yd-btn-ghost yd-group-toggle-badge';
-            toggleBtn.textContent = '展开';
-            toggleBtn.title = '展开子投稿';
-            toggleBtn.style.cssText = 'position:absolute;top:6px;right:6px;z-index:6;padding:2px 8px;font-size:12px;line-height:1.4;cursor:pointer;';
-            const doToggle = () => {
-              const collapsed = box.classList.toggle('is-collapsed');
-              for (const card of childCards) card.style.display = collapsed ? 'none' : '';
-              toggleBtn.textContent = collapsed ? '展开' : '父';
-              toggleBtn.title = collapsed ? '展开子投稿' : '点击折叠子投稿';
-            };
-            box._toggleGroupFn = doToggle;
-            toggleBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              doToggle();
-            });
-            if (anchorBox && typeof anchorBox.appendChild === 'function') anchorBox.appendChild(toggleBtn);
+            if (typeof anchorBox.appendChild === 'function') anchorBox.appendChild(toggleBtn);
             else box.appendChild(toggleBtn);
+          } else {
+            box.appendChild(toggleBtn);
           }
-          this._colRatios[minIdx] += groupRatio;
-          frags[minIdx].appendChild(box);
-        } else {
-          const { card, heightRatio } = this.createCardElement(unit.post, unit.index);
-          this._colRatios[minIdx] += heightRatio;
-          frags[minIdx].appendChild(card);
         }
+
+        return { el: box, ratio: anchorRatio + (autoExpand ? childrenRatio : 0) };
       }
 
-      for (let c = 0; c < this._colEls.length; c++) {
-        if (frags[c].childNodes.length > 0) {
-          this._colEls[c].appendChild(frags[c]);
+      const post = unit.post;
+      const hasParentId = Number(post.parent_id || 0) > 0;
+      const hasChildren = Boolean(post.has_children);
+      let badgeText = null;
+      let isParent = false;
+      if (hasChildren) { badgeText = '父缺子'; isParent = true; }
+      else if (hasParentId) { badgeText = '子'; }
+      const { card, heightRatio } = this.createCardElement(post, unit.index, {
+        isParent,
+        badgeText,
+      });
+      return { el: card, ratio: heightRatio };
+    }
+
+    appendUnitsToColumns(units) {
+      if (!this._coordGroups) this._coordGroups = [];
+      const colEls = this._colEls;
+      const colRatios = this._colRatios;
+      const groupStyle = String(readJson(STORAGE_KEYS.groupStyle, 'coord') || 'coord');
+
+      for (const unit of units) {
+        if (unit.type === 'group' && groupStyle === 'coord' && unit.members.length >= 2) {
+          this.appendCoordGroupUnit(unit, colEls, colRatios);
+          continue;
         }
+
+        let minIdx = 0;
+        for (let c = 1; c < colRatios.length; c++) {
+          if (colRatios[c] < colRatios[minIdx]) minIdx = c;
+        }
+        const { el, ratio } = this.createUnitElement(unit);
+        colRatios[minIdx] += ratio;
+        colEls[minIdx].appendChild(el);
       }
+
+      this.drawCoordGroupOutlines();
+    }
+
+    appendCoordGroupUnit(unit, colEls, colRatios) {
+      const cols = colEls.length;
+      let c0 = 0;
+      for (let c = 1; c < cols; c++) {
+        if (colRatios[c] < colRatios[c0]) c0 = c;
+      }
+      const groupId = `g${this._coordGroupSeq = (this._coordGroupSeq || 0) + 1}`;
+      const parentIdNum = Number(unit.parentId) || 0;
+      let parentMember = unit.members.find((m) => Number(m.id) === parentIdNum);
+      if (!parentMember) parentMember = unit.members[0];
+      const childMembers = unit.members
+        .filter((m) => m !== parentMember)
+        .sort((a, b) => Number(a.id) - Number(b.id));
+
+      const autoExpand = Boolean(readJson(STORAGE_KEYS.groupAutoExpand, false));
+      const colWidth = (colEls[0]?.clientWidth || (this.gridEl.clientWidth / cols) || 240);
+      const gapPx = 4;
+
+      const parentIdx = this.posts.indexOf(parentMember);
+      const { card: parentCard, heightRatio: parentRatio } = this.createCardElement(parentMember, parentIdx >= 0 ? parentIdx : 0, {
+        isParent: true,
+        badgeText: '父',
+      });
+      parentCard.dataset.groupId = groupId;
+      parentCard.dataset.groupRole = 'parent';
+
+      const groupRecord = {
+        id: groupId,
+        cards: [],
+        spacers: [],
+        parentCard,
+        collapsed: !autoExpand,
+      };
+
+      const slots = [
+        { dx: 0, dy: -1 },
+        { dx: 1, dy: 0 },
+        { dx: -1, dy: 0 },
+        { dx: 0, dy: 1 },
+        { dx: 1, dy: -1 },
+        { dx: -1, dy: -1 },
+        { dx: 1, dy: 1 },
+        { dx: -1, dy: 1 },
+      ];
+
+      const placements = [];
+      let slotIdx = 0;
+      for (const cm of childMembers) {
+        let slot = slots[slotIdx++ % slots.length];
+        let targetCol = c0 + slot.dx;
+        if (targetCol < 0 || targetCol >= cols) {
+          slot = { ...slot, dx: -slot.dx };
+          targetCol = c0 + slot.dx;
+          if (targetCol < 0 || targetCol >= cols) {
+            slot = { dx: 0, dy: 1 };
+            targetCol = c0;
+          }
+        }
+        placements.push({ member: cm, slot, targetCol });
+      }
+
+      const above = placements.filter((p) => p.targetCol === c0 && p.slot.dy < 0);
+      const below = placements.filter((p) => p.targetCol === c0 && p.slot.dy >= 0);
+      const cross = placements.filter((p) => p.targetCol !== c0);
+
+      const makeChild = (m) => {
+        const idx = this.posts.indexOf(m);
+        const { card, heightRatio } = this.createCardElement(m, idx >= 0 ? idx : 0, {
+          isParent: false,
+          badgeText: '子',
+        });
+        card.dataset.groupId = groupId;
+        card.dataset.groupRole = 'child';
+        if (!autoExpand) card.style.display = 'none';
+        groupRecord.cards.push(card);
+        return { card, ratio: heightRatio };
+      };
+
+      for (let i = above.length - 1; i >= 0; i--) {
+        const { card, ratio } = makeChild(above[i].member);
+        colEls[c0].appendChild(card);
+        colRatios[c0] += ratio;
+      }
+
+      const parentTopPx = colEls[c0].offsetHeight || (colRatios[c0] * colWidth);
+      colEls[c0].appendChild(parentCard);
+      colRatios[c0] += parentRatio;
+      groupRecord.cards.push(parentCard);
+
+      for (const p of below) {
+        const { card, ratio } = makeChild(p.member);
+        colEls[c0].appendChild(card);
+        colRatios[c0] += ratio;
+      }
+
+      const parentHeightPx = parentRatio * colWidth;
+      for (const p of cross) {
+        const tc = p.targetCol;
+        const { card, ratio } = makeChild(p.member);
+        const childHeightPx = ratio * colWidth;
+        let desiredTop;
+        if (p.slot.dy === 0) desiredTop = parentTopPx;
+        else if (p.slot.dy < 0) desiredTop = parentTopPx - childHeightPx - gapPx;
+        else desiredTop = parentTopPx + parentHeightPx + gapPx;
+        desiredTop = Math.max(0, desiredTop);
+        const currentBottom = colEls[tc].offsetHeight || (colRatios[tc] * colWidth);
+        const diff = desiredTop - currentBottom;
+        if (diff > 4) {
+          const spacer = document.createElement('div');
+          spacer.className = 'yd-coord-spacer';
+          spacer.style.height = `${diff}px`;
+          spacer.dataset.groupId = groupId;
+          if (!autoExpand) spacer.style.display = 'none';
+          colEls[tc].appendChild(spacer);
+          groupRecord.spacers.push(spacer);
+          colRatios[tc] += diff / colWidth;
+        }
+        colEls[tc].appendChild(card);
+        colRatios[tc] += ratio;
+      }
+
+      const parentBox = parentCard.querySelector('.yd-card-box') || parentCard;
+      if (parentBox && parentBox.style) {
+        parentBox.style.position = 'relative';
+        const parentBadge = parentBox.querySelector('.yd-card-role-badge.is-parent');
+        if (parentBadge) parentBadge.style.display = 'none';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'yd-btn-ghost yd-group-toggle-badge';
+        toggleBtn.style.cssText = 'position:absolute;top:6px;right:6px;z-index:6;padding:2px 8px;font-size:12px;line-height:1.4;cursor:pointer;';
+        const syncToggle = () => {
+          toggleBtn.textContent = groupRecord.collapsed ? '展开' : '父';
+          toggleBtn.title = groupRecord.collapsed ? '展开子投稿' : '点击折叠子投稿';
+        };
+        syncToggle();
+        const doToggle = () => {
+          groupRecord.collapsed = !groupRecord.collapsed;
+          for (const card of groupRecord.cards) {
+            if (card === parentCard) continue;
+            card.style.display = groupRecord.collapsed ? 'none' : '';
+          }
+          for (const spacer of groupRecord.spacers) {
+            spacer.style.display = groupRecord.collapsed ? 'none' : '';
+          }
+          syncToggle();
+          this.drawCoordGroupOutlines();
+        };
+        toggleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          doToggle();
+        });
+        if (typeof parentBox.appendChild === 'function') parentBox.appendChild(toggleBtn);
+      }
+
+      this._coordGroups.push(groupRecord);
     }
 
     observeImagesInGrid() {
@@ -3384,6 +3849,39 @@ const saveRatingStates = (ageState, nativeState) => {
           this.dwellObserver.observe(img);
         }
       });
+    }
+
+    queueCardDownload(post, btn) {
+      if (!post || !btn || btn.disabled) return;
+      btn.disabled = true;
+      btn.classList.add('is-queued');
+      (async () => {
+        try {
+          const variants = this.getPostVariants(post) || [];
+          const originalVariant = variants.find((v) => v.key === 'original' && v.url);
+          const sampleVariant = variants.find((v) => v.key === 'sample' && v.url);
+          const jpegVariant = variants.find((v) => v.key === 'jpeg' && v.url);
+          const url = (originalVariant && originalVariant.url)
+            || (sampleVariant && sampleVariant.url)
+            || (jpegVariant && jpegVariant.url)
+            || this.getThumbUrl(post);
+          if (!url) throw new Error('没有可用的下载地址');
+          let baseName;
+          if (this.isDanbooru && !post._isForeignSite) {
+            const full = await fetchDanbooruPost(post.id);
+            baseName = buildDanbooruDownloadName(full);
+          } else {
+            const artists = await getPostArtistTags(post);
+            baseName = buildDownloadName(post, artists);
+          }
+          ydDownloadQueue.add({ url, baseName, label: `#${post.id}` });
+        } catch (error) {
+          console.warn('[瀑布流] 加入下载列表失败：', error);
+          btn.classList.remove('is-queued');
+        } finally {
+          btn.disabled = false;
+        }
+      })();
     }
 
     renderGrid(appendOnly = false) {
@@ -3407,11 +3905,13 @@ const saveRatingStates = (ageState, nativeState) => {
         && this._renderedCount > 0
         && this._renderedCount < this.posts.length;
 
+      this.gridEl.style.position = 'relative';
       if (canIncremental) {
         const startIdx = this._renderedCount;
         const units = this.buildMixedMasonryUnits(startIdx);
         this.appendUnitsToColumns(units);
         this.observeImagesInGrid();
+        this.drawCoordGroupOutlines();
         this._renderedCount = this.posts.length;
         return;
       }
@@ -3419,6 +3919,9 @@ const saveRatingStates = (ageState, nativeState) => {
       if (this.observer) this.observer.disconnect();
       if (this.dwellObserver) this.dwellObserver.disconnect();
       this.gridEl.querySelectorAll('img').forEach((img) => this.clearDwellTimer(img));
+      this._coordGroups = [];
+      const oldSvg = this.gridEl.querySelector(':scope > .yd-coord-outline-svg');
+      if (oldSvg) oldSvg.remove();
       for (let c = 0; c < this._colEls.length; c++) {
         this._colEls[c].innerHTML = '';
         this._colRatios[c] = 0;
@@ -3427,7 +3930,197 @@ const saveRatingStates = (ageState, nativeState) => {
       const units = this.buildMixedMasonryUnits(0);
       this.appendUnitsToColumns(units);
       this.observeImagesInGrid();
+      this.drawCoordGroupOutlines();
       this._renderedCount = this.posts.length;
+    }
+
+    // 父子分组彩色线框（常规瀑布流）
+    // drawCoordGroupOutlines 沿用原方法名，原有调用点无需修改
+
+    drawCoordGroupOutlines() {
+      this._groupMarkDirty = true;
+      this.scheduleGroupFrames();
+    }
+
+    scheduleGroupFrames() {
+      // 同一帧内的多次调用只绘制一次
+      if (this._frameRaf) return;
+      this._frameRaf = requestAnimationFrame(() => {
+        this._frameRaf = null;
+        this.paintGroupFrames();
+      });
+    }
+
+    watchGroupLayout() {
+      // 列高变化时重绘：缩放窗口、展开折叠、追加加载、屏外卡片首次渲染
+      if (!this._colEls?.length || this._frameWatched === this._colEls) return;
+      this._frameResizeObserver?.disconnect();
+      this._frameResizeObserver = new ResizeObserver(() => this.scheduleGroupFrames());
+      this._colEls.forEach((col) => this._frameResizeObserver.observe(col));
+      this._frameWatched = this._colEls;
+    }
+
+    markGroupCards() {
+      const familyOf = (post) => Number(post.parent_id) || Number(post.id);
+      const posts = this.posts.filter((p) => p?.id && !p._isForeignSite);
+      const counts = new Map();
+      for (const post of posts) counts.set(familyOf(post), (counts.get(familyOf(post)) || 0) + 1);
+
+      // 按出现顺序分配黄金角色相：先后出现的组颜色差异大，重绘和续载后不变色
+      if (!this._groupColors) this._groupColors = new Map();
+      const keyById = new Map();
+      for (const post of posts) {
+        const key = familyOf(post);
+        if (counts.get(key) < 2) continue;
+        keyById.set(String(post.id), key);
+        if (!this._groupColors.has(key)) {
+          const hue = Math.round((350 + this._groupColors.size * 137.508) % 360);
+          this._groupColors.set(key, `hsl(${hue}, 80%, 65%)`);
+        }
+      }
+
+      this.gridEl.querySelectorAll('.yd-card[data-post-id]').forEach((card) => {
+        const key = keyById.get(card.dataset.postId);
+        if (!key) return;
+        card.dataset.groupKey = String(key);
+        const color = this._groupColors.get(key);
+        card.style.setProperty('--yd-group-color', color);
+        card.closest('.yd-masonry-group-box')?.style.setProperty('--yd-group-color', color);
+      });
+    }
+
+    paintGroupFrames() {
+      const grid = this.gridEl;
+      if (!grid || !grid.offsetWidth) return; // 已关闭或切到父子分组视图
+      this.watchGroupLayout();
+      if (this._groupMarkDirty) {
+        this._groupMarkDirty = false;
+        this.markGroupCards();
+      }
+
+      // 只画直接放在列里的卡片（坐标系模式、跨批次的零散成员），分组盒子用 CSS 边框
+      // 用 offset* 读取位置，不受悬停位移影响
+      const families = new Map();
+      grid.querySelectorAll(':scope > .yd-masonry-col > .yd-card[data-group-key]').forEach((card) => {
+        if (!card.offsetWidth) return; // 折叠隐藏
+        const key = Number(card.dataset.groupKey);
+        if (!families.has(key)) families.set(key, []);
+        families.get(key).push({
+          left: card.offsetLeft,
+          top: card.offsetTop,
+          right: card.offsetLeft + card.offsetWidth,
+          bottom: card.offsetTop + card.offsetHeight,
+        });
+      });
+
+      let svg = grid.querySelector(':scope > .yd-coord-outline-svg');
+      if (!svg) {
+        svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'yd-coord-outline-svg');
+        svg.setAttribute('aria-hidden', 'true');
+        grid.appendChild(svg);
+      }
+      const paths = [...families].map(([key, rects]) => {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('class', 'yd-coord-outline-path');
+        path.style.setProperty('--yd-group-color', this._groupColors.get(key));
+        path.setAttribute('d', this.buildUnionOutlinePath(rects, 3));
+        return path;
+      });
+      svg.replaceChildren(...paths);
+    }
+
+    buildUnionOutlinePath(rects, pad = 0, maxGap = 14, radius = 8) {
+      // 1. 在相邻卡片的缝隙上搭桥，使 L 形、阶梯形连成一个整体
+      const all = [...rects];
+      for (const a of rects) {
+        for (const b of rects) {
+          const top = Math.max(a.top, b.top);
+          const bottom = Math.min(a.bottom, b.bottom);
+          const left = Math.max(a.left, b.left);
+          const right = Math.min(a.right, b.right);
+          const gapX = b.left - a.right;
+          const gapY = b.top - a.bottom;
+          if (gapX > 0 && gapX <= maxGap && bottom - top > 2 * radius) {
+            all.push({ left: a.right, right: b.left, top, bottom });
+          }
+          if (gapY > 0 && gapY <= maxGap && right - left > 2 * radius) {
+            all.push({ left, right, top: a.bottom, bottom: b.top });
+          }
+        }
+      }
+      // 桥只向两侧衔接处外扩同样的 pad，轮廓保持对齐
+      const boxes = all.map((r) => ({
+        left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad,
+      }));
+
+      // 2. 坐标压缩后求并集
+      const xs = [...new Set(boxes.flatMap((r) => [r.left, r.right]))].sort((a, b) => a - b);
+      const ys = [...new Set(boxes.flatMap((r) => [r.top, r.bottom]))].sort((a, b) => a - b);
+      const covered = ys.slice(1).map((y1, j) => xs.slice(1).map((x1, i) => {
+        const cx = (xs[i] + x1) / 2;
+        const cy = (ys[j] + y1) / 2;
+        return boxes.some((r) => cx > r.left && cx < r.right && cy > r.top && cy < r.bottom);
+      }));
+      const has = (i, j) => Boolean(covered[j]?.[i]);
+
+      // 3. 收集有向边界边（内部在行进方向右侧）
+      const out = new Map();
+      const add = (x1, y1, x2, y2) => {
+        const k = `${x1},${y1}`;
+        if (!out.has(k)) out.set(k, []);
+        out.get(k).push([x2, y2]);
+      };
+      covered.forEach((row, j) => row.forEach((on, i) => {
+        if (!on) return;
+        const [x0, x1, y0, y1] = [xs[i], xs[i + 1], ys[j], ys[j + 1]];
+        if (!has(i, j - 1)) add(x0, y0, x1, y0);
+        if (!has(i + 1, j)) add(x1, y0, x1, y1);
+        if (!has(i, j + 1)) add(x1, y1, x0, y1);
+        if (!has(i - 1, j)) add(x0, y1, x0, y0);
+      }));
+
+      // 4. 串成闭合环，去掉共线点，圆角输出
+      let d = '';
+      for (const [startKey, list] of out) {
+        while (list.length) {
+          const start = startKey.split(',').map(Number);
+          const pts = [start];
+          let prev = start;
+          let cur = list.pop();
+          while (cur[0] !== start[0] || cur[1] !== start[1]) {
+            pts.push(cur);
+            const nexts = out.get(`${cur[0]},${cur[1]}`);
+            // 两块只在角上相接时优先右转，避免环交叉
+            const turn = (n) => Math.sign(cur[0] - prev[0]) * Math.sign(n[1] - cur[1])
+              - Math.sign(cur[1] - prev[1]) * Math.sign(n[0] - cur[0]);
+            nexts.sort((a, b) => turn(a) - turn(b));
+            prev = cur;
+            cur = nexts.pop();
+          }
+          const corners = pts.filter((p, i) => {
+            const a = pts[(i - 1 + pts.length) % pts.length];
+            const b = pts[(i + 1) % pts.length];
+            return !((a[0] === p[0] && p[0] === b[0]) || (a[1] === p[1] && p[1] === b[1]));
+          });
+          const w = Math.max(...corners.map((p) => p[0])) - Math.min(...corners.map((p) => p[0]));
+          const h = Math.max(...corners.map((p) => p[1])) - Math.min(...corners.map((p) => p[1]));
+          if (Math.min(w, h) <= maxGap) continue; // 卡片缝隙形成的小孔
+
+          const toward = (p, q) => {
+            const len = Math.abs(q[0] - p[0]) + Math.abs(q[1] - p[1]);
+            const t = Math.min(radius, len / 2) / len;
+            return `${p[0] + (q[0] - p[0]) * t} ${p[1] + (q[1] - p[1]) * t}`;
+          };
+          corners.forEach((p, i) => {
+            const a = corners[(i - 1 + corners.length) % corners.length];
+            const b = corners[(i + 1) % corners.length];
+            d += `${i ? 'L' : 'M'}${toward(p, a)}Q${p[0]} ${p[1]} ${toward(p, b)}`;
+          });
+          d += 'Z';
+        }
+      }
+      return d;
     }
 
     async openParentChildForPost(seedPost) {
@@ -4174,7 +4867,6 @@ const initPostPageDownloads = () => {
     const tagPart = tags.map((tag) => `#${tag}`).join(' ');
     return cleanFilenamePart(`danbooru.donmai.us ${post.id}${artistPart}${tagPart ? ` ${tagPart}` : ''}`);
   };
-
   const runDanbooruDownloadButton = async (button, postId, size) => {
     if (!button || button.disabled || button.dataset.ydDownloading === '1') return;
     button.dataset.ydDownloading = '1';
@@ -4183,22 +4875,23 @@ const initPostPageDownloads = () => {
     button.disabled = true;
     button.classList.add('yd-download-busy');
     button.setAttribute('aria-busy', 'true');
-    button.textContent = '准备下载…';
+    button.textContent = '加入下载列表';
     try {
       const post = await fetchDanbooruPost(postId);
       const url = size === 'large' ? (post.large_file_url || post.file_url) : post.file_url;
       if (!url) throw new Error('当前作品没有可用的下载地址');
-      const result = await triggerDownload(url, buildDanbooruDownloadName(post));
+      const baseName = buildDanbooruDownloadName(post);
+      ydDownloadQueue.add({ url, baseName, label: `#${post.id}` });
       button.classList.remove('yd-download-busy');
       button.classList.add('yd-download-done');
-      button.textContent = result?.completed ? '下载完成' : '已交给浏览器';
-      button.title = result?.filename || '';
+      button.textContent = '已加入下载列表';
+      button.title = baseName;
     } catch (error) {
-      console.warn('[Danbooru 增强下载] 下载失败：', error);
+      console.warn('[Danbooru 增强下载] 加入下载列表失败：', error);
       button.classList.remove('yd-download-busy');
       button.classList.add('yd-download-error');
-      button.textContent = '下载失败，重试';
-      button.title = error?.message || '下载失败';
+      button.textContent = '加入失败，重试';
+      button.title = error?.message || '加入失败';
     } finally {
       button.removeAttribute('aria-busy');
       window.setTimeout(() => {
