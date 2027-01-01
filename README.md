@@ -45,10 +45,9 @@
 </details>
 
 ### 画廊
-年龄分级，点击原生分级/年龄分级可切换分级套。
-<img width="714" height="50" alt="屏幕截图(593)" src="https://github.com/user-attachments/assets/fbfbcfcc-bf7b-454d-99cd-511f8839f1c8" />
+瀑布流模式：
+<img width="1916" height="751" alt="image" src="https://github.com/user-attachments/assets/b681e54e-7993-423f-a834-ab9fca33e638" />
 
-<img width="612" height="51" alt="屏幕截图(594)" src="https://github.com/user-attachments/assets/906e36d6-89d7-4f80-b9f4-ebbfd6679aa4" />
 
 悬停预览浮窗：
 <img width="619" height="608" alt="屏幕截图(595)" src="https://github.com/user-attachments/assets/e1ac2575-c0bf-4b0f-84c4-10af8e4010b9" />
